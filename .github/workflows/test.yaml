@@ -67,3 +67,27 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+
+  image-uid:
+    # Builds the release image from a local binary and runs it as its own
+    # user and as a random uid. Attaching the SQLite source LOADs a
+    # pre-seeded extension, so this fails when another uid cannot read them.
+    name: image (any uid)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the binary and the image
+        # The runner's glibc can be newer than the image's, so the binary
+        # is built in a Debian bookworm container (glibc 2.36).
+        run: |
+          docker run --rm -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false \
+            golang:1.26-bookworm go build -trimpath -o bin/sluice ./cmd/sluice
+          ctx="$(mktemp -d)"
+          cp bin/sluice "$ctx/sluice"
+          ./scripts/fetch-duckdb-extensions.sh linux_amd64 "$ctx/third_party/duckdb-extensions/amd64" sqlite_scanner
+          docker build -f Dockerfile.release -t sluice:uid-check "$ctx"
+      - name: Run as the image user
+        run: ./scripts/check-image-uid.sh sluice:uid-check
+      - name: Run as uid 12345
+        run: ./scripts/check-image-uid.sh sluice:uid-check 12345

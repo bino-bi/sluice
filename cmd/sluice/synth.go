@@ -119,9 +119,10 @@ Exit codes:
 				Dir:        outDir,
 				MaxRatio:   scfg.Synthetic.MaxRatio,
 				Harden: executor.HardenConfig{
-					MemoryLimit:   scfg.DuckDB.MemoryLimit,
-					Threads:       scfg.DuckDB.Threads,
-					TempDirectory: scfg.DuckDB.TempDir,
+					MemoryLimit:        scfg.DuckDB.MemoryLimit,
+					Threads:            scfg.DuckDB.Threads,
+					TempDirectory:      scfg.DuckDB.TempDir,
+					ExtensionDirectory: scfg.DuckDB.ExtensionDirectory,
 				},
 				Origin: "cli",
 				Log:    log,
