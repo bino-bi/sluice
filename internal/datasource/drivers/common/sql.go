@@ -47,3 +47,11 @@ func IsAlreadyAttached(err error) bool {
 	return strings.Contains(msg, "already attached") ||
 		strings.Contains(msg, "already exists")
 }
+
+// AttachedQuery returns a health probe that yields one row iff catalog is
+// attached. It reads only DuckDB's list of databases: information_schema
+// and duckdb_schemas() scan every attached catalog, so one unreachable
+// remote catalog would fail the probe of all the others.
+func AttachedQuery(catalog string) string {
+	return fmt.Sprintf(`SELECT 1 FROM duckdb_databases() WHERE database_name = '%s'`, EscapeSQLString(catalog))
+}

@@ -148,7 +148,10 @@ ORDER BY table_schema, table_name, ordinal_position
 func (d *driver) HealthCheck(ctx context.Context, conn *sql.Conn, opts pkgds.HealthOptions) error {
 	q := opts.Query
 	if q == "" {
-		q = fmt.Sprintf(`SELECT 1 FROM information_schema.schemata WHERE catalog_name = '%s' LIMIT 1`,
+		// pragma_metadata_info reads the storage metadata of this one
+		// database and fails if it is not attached. information_schema
+		// would scan every attached catalog, remote ones included.
+		q = fmt.Sprintf(`SELECT count(*)::INTEGER FROM pragma_metadata_info('%s')`,
 			common.EscapeSQLString(d.name))
 	}
 	row := conn.QueryRowContext(ctx, q)

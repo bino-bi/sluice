@@ -4,10 +4,13 @@ package sqlitefile
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	_ "github.com/duckdb/duckdb-go/v2"
 
 	pkgds "github.com/bino-bi/sluice/pkg/datasource"
 )
@@ -129,5 +132,53 @@ func TestHealthCheckMissingFile(t *testing.T) {
 	}
 	if ds.(*driver).lastProbeOK {
 		t.Error("lastProbeOK = true after a failed check")
+	}
+}
+
+// TestHealthCheckPerCatalog attaches two sources on one connection and
+// breaks one of them. Only the broken one may report unhealthy.
+func TestHealthCheckPerCatalog(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	sources := map[string]pkgds.DataSource{}
+	for _, name := range []string{"shop", "other"} {
+		path := filepath.Join(dir, name+".sqlite")
+		// An empty file is a valid, empty SQLite database.
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ds, err := newDriver(ctx, pkgds.Spec{Name: name, Type: Type, Raw: map[string]any{"path": path}})
+		if err != nil {
+			t.Fatalf("newDriver %s: %v", name, err)
+		}
+		if err := ds.Attach(ctx, conn, pkgds.AttachOptions{}); err != nil {
+			t.Fatalf("Attach %s: %v", name, err)
+		}
+		if err := ds.HealthCheck(ctx, conn, pkgds.HealthOptions{}); err != nil {
+			t.Fatalf("HealthCheck %s on a valid file: %v", name, err)
+		}
+		sources[name] = ds
+	}
+
+	garbage := []byte("this is not a sqlite database, just some bytes that fill the header")
+	if err := os.WriteFile(filepath.Join(dir, "other.sqlite"), garbage, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sources["other"].HealthCheck(ctx, conn, pkgds.HealthOptions{}); err == nil {
+		t.Error("HealthCheck passed for a file that is not a database")
+	}
+	if err := sources["shop"].HealthCheck(ctx, conn, pkgds.HealthOptions{}); err != nil {
+		t.Errorf("HealthCheck shop failed because of another catalog: %v", err)
 	}
 }
