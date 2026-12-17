@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +96,9 @@ func New(ctx context.Context, cfg Config) (*Executor, error) {
 	dsn := cfg.Path + "?allow_persistent_secrets=false"
 	if strings.Contains(cfg.Path, "?") {
 		dsn = cfg.Path + "&allow_persistent_secrets=false"
+	}
+	if cfg.Harden.ExtensionDirectory != "" {
+		dsn += "&extension_directory=" + url.QueryEscape(cfg.Harden.ExtensionDirectory)
 	}
 	connector, err := duckdb.NewConnector(dsn, nil)
 	if err != nil {

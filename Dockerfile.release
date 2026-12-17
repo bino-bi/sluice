@@ -20,9 +20,11 @@ ARG TARGETARCH
 COPY sluice /usr/local/bin/sluice
 # Pre-seeded loadable DuckDB extensions (fetched by the release workflow
 # via scripts/fetch-duckdb-extensions.sh, shipped through goreleaser
-# extra_files) so datasource attach never downloads at runtime. DuckDB
-# resolves ~/.duckdb/extensions via $HOME (/home/nonroot).
-COPY --chown=65532:65532 third_party/duckdb-extensions/${TARGETARCH} /home/nonroot/.duckdb/extensions
+# extra_files) so datasource attach never downloads at runtime. They sit
+# outside /home/nonroot (mode 0700) and are readable by every user, so
+# the image also runs under another uid, e.g. a Kubernetes runAsUser.
+COPY --chown=65532:65532 --chmod=0755 third_party/duckdb-extensions/${TARGETARCH} /usr/local/share/sluice/duckdb/extensions
+ENV SLUICE_DUCKDB__EXTENSIONDIRECTORY=/usr/local/share/sluice/duckdb/extensions
 
 USER nonroot:nonroot
 WORKDIR /var/lib/sluice

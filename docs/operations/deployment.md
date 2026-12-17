@@ -102,6 +102,7 @@ Without a `tls` block, a listener serves plain HTTP and logs a warning. The exam
 - The tag has no leading `v`: release `v0.1.0-rc.3` is tag `0.1.0-rc.3`.
 - The images are signed with cosign. See [Install](../getting-started/install.md).
 - The image has no shell and runs as user `65532` in `/var/lib/sluice`. This user must read the mounted files and write the audit log. For the compose file below, run `serve.sh` once, then `sudo chown -R 65532:65532 data` in `examples/deployment`.
+- The image also runs under another user id, for example `docker run --user 1000:1000` or `runAsUser: 1000` in Kubernetes. That user must read the mounted files and write the audit log too. The DuckDB extensions are in `/usr/local/share/sluice/duckdb/extensions`, which every user can read.
 - On a volume, set `audit.file.path` to a subdirectory of the mount, or to a directory that not every user can write. Sluice refuses a world-writable audit directory.
 - The image declares `8080`, `8081` and `9090`. Publish the ports that you configured.
 - `docker build -t sluice:dev .` builds your own image. `SLUICE_IMAGE=sluice:dev` makes the example compose files use it.
@@ -128,7 +129,7 @@ Exit status 1 means a start error, 2 a listener error. Requests that do not fini
 
 ## DuckDB extensions
 
-Most data source types need a DuckDB extension. Some builds download it to `~/.duckdb/extensions` at first use.
+Most data source types need a DuckDB extension. Some builds download it to the extension directory at first use. `duckdb.extensionDirectory` sets that directory, and `~/.duckdb/extensions` is the default.
 
 | Build | Included | Downloads for |
 |---|---|---|
@@ -137,6 +138,8 @@ Most data source types need a DuckDB extension. Some builds download it to `~/.d
 | `linux_arm64` and `darwin` releases, `make build` | Nothing | Every type except `duckdb_file` |
 
 `make build-static` first runs `make libduckdb`, a slow compile. `scripts/fetch-duckdb-extensions.sh` fills the directory ahead of time.
+
+The container images set `SLUICE_DUCKDB__EXTENSIONDIRECTORY=/usr/local/share/sluice/duckdb/extensions`. So the extensions load for every user id, and `HOME` does not matter. The variable wins over `duckdb.extensionDirectory` in the server config. To change the directory, set the variable and point it at a directory with the same files.
 
 ## See also
 

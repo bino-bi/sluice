@@ -177,6 +177,7 @@ func TestLoadServer_EnvSetsKeyWithoutDefault(t *testing.T) {
 	t.Setenv("SLUICE_ADMIN__TOKEN", "s3cret")
 	t.Setenv("SLUICE_MCP__LISTEN", ":7000")
 	t.Setenv("SLUICE_DUCKDB__TEMPDIR", "/var/tmp/sluice")
+	t.Setenv("SLUICE_DUCKDB__EXTENSIONDIRECTORY", "/usr/local/share/sluice/duckdb/extensions")
 	t.Setenv("SLUICE_IDENTITY__APIKEYPEPPER", "secret://env/PEPPER")
 	t.Setenv("SLUICE_REST__TLS__CERTFILE", "/etc/sluice/tls.crt")
 	t.Setenv("SLUICE_MCP__TLS__KEYFILE", "/etc/sluice/mcp.key")
@@ -194,6 +195,9 @@ func TestLoadServer_EnvSetsKeyWithoutDefault(t *testing.T) {
 		cfg.Identity.APIKeyPepper != "secret://env/PEPPER" {
 		t.Errorf("scalar keys not read: admin.token %q, mcp.listen %q, duckdb.tempDir %q, identity.apiKeyPepper %q",
 			cfg.Admin.Token, cfg.MCP.Listen, cfg.DuckDB.TempDir, cfg.Identity.APIKeyPepper)
+	}
+	if cfg.DuckDB.ExtensionDirectory != "/usr/local/share/sluice/duckdb/extensions" {
+		t.Errorf("duckdb.extensionDirectory not read: %q", cfg.DuckDB.ExtensionDirectory)
 	}
 	if cfg.REST.TLS == nil || cfg.REST.TLS.CertFile != "/etc/sluice/tls.crt" {
 		t.Errorf("rest.tls.certFile not read: %+v", cfg.REST.TLS)

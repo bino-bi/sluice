@@ -76,12 +76,13 @@ var meaning = map[string]string{
 	"admin.tls.clientCA":   "CA file. Clients must send a certificate.",
 	"admin.tls.clientAuth": "Only `require_and_verify`. Needs `clientCA`.",
 
-	"duckdb.memoryLimit": "DuckDB `memory_limit`.",
-	"duckdb.threads":     "DuckDB `threads`. `0` means the DuckDB default.",
-	"duckdb.tempDir":     "DuckDB `temp_directory`.",
-	"duckdb.maxOpen":     "Maximum open connections.",
-	"duckdb.maxIdle":     "Maximum idle connections.",
-	"duckdb.connMaxIdle": "Idle time before a connection closes.",
+	"duckdb.memoryLimit":        "DuckDB `memory_limit`.",
+	"duckdb.threads":            "DuckDB `threads`. `0` means the DuckDB default.",
+	"duckdb.tempDir":            "DuckDB `temp_directory`.",
+	"duckdb.extensionDirectory": "DuckDB `extension_directory`. Empty means `~/.duckdb/extensions`. The container images set it.",
+	"duckdb.maxOpen":            "Maximum open connections.",
+	"duckdb.maxIdle":            "Maximum idle connections.",
+	"duckdb.connMaxIdle":        "Idle time before a connection closes.",
 
 	"datasources.failFast": "Stop at start when a data source fails.",
 

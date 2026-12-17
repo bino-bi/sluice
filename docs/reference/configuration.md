@@ -42,6 +42,7 @@ A key with an empty default is a string. Write a time like its default: `30s`, `
 | `duckdb.memoryLimit` | `4GB` | DuckDB `memory_limit`. |
 | `duckdb.threads` | `0` | DuckDB `threads`. `0` means the DuckDB default. |
 | `duckdb.tempDir` |  | DuckDB `temp_directory`. |
+| `duckdb.extensionDirectory` |  | DuckDB `extension_directory`. Empty means `~/.duckdb/extensions`. The container images set it. |
 | `duckdb.maxOpen` | `4` | Maximum open connections. |
 | `duckdb.maxIdle` | `2` | Maximum idle connections. |
 | `duckdb.connMaxIdle` | `5m` | Idle time before a connection closes. |

@@ -79,12 +79,15 @@ type AdminConfig struct {
 // DuckDBConfig configures the embedded DuckDB engine. MaxOpen/MaxIdle are
 // Go sql.DB pool settings; MemoryLimit/Threads/TempDir are DuckDB PRAGMAs.
 type DuckDBConfig struct {
-	MemoryLimit string        `mapstructure:"memoryLimit"`
-	Threads     int           `mapstructure:"threads"`
-	TempDir     string        `mapstructure:"tempDir"`
-	MaxOpen     int           `mapstructure:"maxOpen"`
-	MaxIdle     int           `mapstructure:"maxIdle"`
-	ConnMaxIdle time.Duration `mapstructure:"connMaxIdle"`
+	MemoryLimit string `mapstructure:"memoryLimit"`
+	Threads     int    `mapstructure:"threads"`
+	TempDir     string `mapstructure:"tempDir"`
+	// ExtensionDirectory is DuckDB's extension_directory. The container
+	// images set it, so the extensions load for any user id.
+	ExtensionDirectory string        `mapstructure:"extensionDirectory"`
+	MaxOpen            int           `mapstructure:"maxOpen"`
+	MaxIdle            int           `mapstructure:"maxIdle"`
+	ConnMaxIdle        time.Duration `mapstructure:"connMaxIdle"`
 }
 
 // DataSourcesConfig controls how data sources are attached. Directory is

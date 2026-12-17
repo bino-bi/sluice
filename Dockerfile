@@ -104,9 +104,11 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 LABEL org.opencontainers.image.version="${VERSION}"
 
 COPY --from=builder /out/sluice /usr/local/bin/sluice
-# DuckDB resolves ~/.duckdb/extensions via $HOME (/home/nonroot here);
-# drivers LOAD these without any network access (common.EnsureExtension).
-COPY --from=extensions --chown=65532:65532 /out /home/nonroot/.duckdb/extensions
+# Drivers LOAD these without any network access (common.EnsureExtension).
+# They sit outside /home/nonroot (mode 0700) and are readable by every
+# user, so the image also runs under another uid.
+COPY --from=extensions --chown=65532:65532 --chmod=0755 /out /usr/local/share/sluice/duckdb/extensions
+ENV SLUICE_DUCKDB__EXTENSIONDIRECTORY=/usr/local/share/sluice/duckdb/extensions
 
 # Policy and audit directories are bind-mounted by the operator.
 # /var/lib/sluice is a sensible default for audit persistence.

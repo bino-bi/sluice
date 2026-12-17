@@ -27,6 +27,12 @@ type HardenConfig struct {
 	// Empty keeps DuckDB's default (OS temp).
 	TempDirectory string
 
+	// ExtensionDirectory is where DuckDB looks for loadable extensions.
+	// Empty keeps DuckDB's default, ~/.duckdb/extensions. New sets it when
+	// it opens the database, not here: drivers LOAD extensions during
+	// attach, before the hardening statements run.
+	ExtensionDirectory string
+
 	// AllowedExternalPaths lists remote URIs that query-time reads may
 	// touch. Entries with a trailing slash are treated as prefixes and
 	// rendered into DuckDB's allowed_directories (e.g. "s3://bucket/");
