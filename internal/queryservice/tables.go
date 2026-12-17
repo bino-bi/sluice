@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/bino-bi/sluice/internal/audit"
 	"github.com/bino-bi/sluice/internal/identity"
@@ -415,7 +416,9 @@ func (s *Service) catalogHidden(ctx context.Context, user *identity.UserCtx, fac
 	}
 	known := false
 	for _, e := range s.opts.Schema.All() {
-		if e == nil || e.Key.Catalog != catalog {
+		// The same case rule as catalogDown, or a miscased name would
+		// skip the policy check and reveal the catalog.
+		if e == nil || !strings.EqualFold(e.Key.Catalog, catalog) {
 			continue
 		}
 		known = true

@@ -5,6 +5,7 @@ package queryservice_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -379,5 +380,27 @@ func TestListTables_DownCatalogStaysHiddenWithoutAccess(t *testing.T) {
 	got, next, err := svc.ListTables(context.Background(), "shop", "", nil, nil, queryservice.Page{})
 	if err != nil || len(got) != 0 || next != "" {
 		t.Fatalf("ListTables = %v, %q, %v, want an empty list", got, next, err)
+	}
+}
+
+// The visibility check uses the same case rule as the down check, so a
+// miscased name does not reveal a hidden catalog.
+func TestListTables_MiscasedDownCatalogStaysHidden(t *testing.T) {
+	svc := queryservice.New(queryservice.Options{
+		Parser:   &fakeParser{},
+		Policy:   &denyingPolicy{deny: map[string]bool{"customers": true, "orders": true}},
+		Rewriter: &fakeRewriter{},
+		Executor: &fakeExecutor{},
+		Audit:    &fakeAudit{},
+		Schema: &fakeSchemaCache{entries: []*schema.Entry{
+			{Key: schema.Key{Catalog: "shop", Schema: "main", Table: "customers"}},
+			{Key: schema.Key{Catalog: "shop", Schema: "main", Table: "orders"}},
+		}},
+		SourceDetached: func(catalog string) bool { return strings.EqualFold(catalog, "shop") },
+		Clock:          func() time.Time { return time.Unix(1713600000, 0) },
+	})
+	got, _, err := svc.ListTables(context.Background(), "SHOP", "", nil, nil, queryservice.Page{})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ListTables(SHOP) = %v, %v, want an empty list", got, err)
 	}
 }

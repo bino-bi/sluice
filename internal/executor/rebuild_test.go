@@ -193,3 +193,92 @@ func TestRebuildDropsTheNewInstanceAfterAnExclusiveCall(t *testing.T) {
 		t.Fatal("the old instance was replaced")
 	}
 }
+
+// genExec returns an executor whose hook attaches cat_<n> for the n-th
+// instance. Before it attaches, the hook signals hooked when that channel
+// is set.
+func genExec(t *testing.T, hooked *chan struct{}) *executor.Executor {
+	t.Helper()
+	var gen atomic.Int32
+	return newExec(t, executor.Config{
+		MaxOpen: 4,
+		AttachHook: func(ctx context.Context, conn *sql.Conn) error {
+			if *hooked != nil {
+				close(*hooked)
+			}
+			_, err := conn.ExecContext(ctx, fmt.Sprintf("ATTACH ':memory:' AS cat_%d", gen.Add(1)))
+			return err
+		},
+	})
+}
+
+// A Rebuild that starts while an Exclusive fn runs must see that call.
+func TestRebuildSeesAnExclusiveCallThatIsRunning(t *testing.T) {
+	var hooked chan struct{}
+	e := genExec(t, &hooked)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	inFn := make(chan struct{})
+	releaseFn := make(chan struct{})
+	exDone := make(chan error, 1)
+	go func() {
+		exDone <- e.Exclusive(ctx, func(context.Context, *sql.Conn) error {
+			close(inFn)
+			<-releaseFn
+			return nil
+		})
+	}()
+	<-inFn
+	hooked = make(chan struct{})
+	rbDone := make(chan error, 1)
+	go func() { rbDone <- e.Rebuild(ctx) }()
+	<-hooked // Rebuild read the counter while fn runs
+	close(releaseFn)
+	if err := <-exDone; err != nil {
+		t.Fatalf("Exclusive: %v", err)
+	}
+	if err := <-rbDone; !errors.Is(err, executor.ErrRebuildRace) {
+		t.Fatalf("Rebuild = %v, want ErrRebuildRace", err)
+	}
+	if !hasCatalog(t, e, "cat_1") {
+		t.Fatal("the old instance was replaced")
+	}
+}
+
+// When Rebuild cannot take the write lock in time, it drops the new
+// instance and the old one stays.
+func TestRebuildGivesUpWhenTheLockStaysBusy(t *testing.T) {
+	defer executor.SetRebuildSwapWait(100 * time.Millisecond)()
+	var hooked chan struct{}
+	e := genExec(t, &hooked)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	inFn := make(chan struct{})
+	releaseFn := make(chan struct{})
+	exDone := make(chan error, 1)
+	go func() {
+		exDone <- e.Exclusive(ctx, func(context.Context, *sql.Conn) error {
+			close(inFn)
+			<-releaseFn
+			return nil
+		})
+	}()
+	<-inFn
+	start := time.Now()
+	err := e.Rebuild(ctx)
+	close(releaseFn)
+	if !errors.Is(err, executor.ErrRebuildBusy) {
+		t.Fatalf("Rebuild = %v, want ErrRebuildBusy", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Rebuild waited %v", d)
+	}
+	if err := <-exDone; err != nil {
+		t.Fatalf("Exclusive: %v", err)
+	}
+	if !hasCatalog(t, e, "cat_1") || hasCatalog(t, e, "cat_2") {
+		t.Fatal("the old instance was replaced")
+	}
+}

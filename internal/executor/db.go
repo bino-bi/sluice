@@ -70,9 +70,10 @@ type Executor struct {
 	// can be read even when its catalog is detached.
 	attachMu sync.RWMutex
 
-	// exclusiveRuns counts the Exclusive calls that ran fn. A Rebuild
+	// exclusiveRuns grows before and after each Exclusive fn. A Rebuild
 	// that saw it change while it attached drops its new instance: the
 	// call may have changed a catalog that the new instance has as before.
+	// Two steps, so a fn that runs while Rebuild reads it is seen too.
 	exclusiveRuns atomic.Uint64
 }
 
@@ -262,6 +263,7 @@ func (e *Executor) exclusiveOn(ctx context.Context, db *sql.DB, conn *sql.Conn, 
 		return true, err
 	}
 	e.exclusiveRuns.Add(1)
+	defer e.exclusiveRuns.Add(1)
 	return true, fn(ctx, conn)
 }
 
@@ -283,6 +285,15 @@ func (e *Executor) lockExclusive(ctx context.Context) error {
 // errRebuildRace is returned by Rebuild when an Exclusive call ran while
 // the new instance was attached.
 var errRebuildRace = errors.New("executor: the instance changed during the rebuild, try again")
+
+// errRebuildBusy is returned by Rebuild when it could not take the write
+// lock within rebuildSwapWait.
+var errRebuildBusy = errors.New("executor: queries kept the instance busy, the rebuild will try again")
+
+// rebuildSwapWait bounds the wait of Rebuild for the write lock. Under
+// steady load TryLock may not win for long, and the new instance holds
+// live connections to remote sources meanwhile. A var for tests.
+var rebuildSwapWait = 5 * time.Second
 
 // Rebuild opens a new DuckDB instance, runs the attach hook and the
 // hardening on it, and then serves every new connection from it. A source
@@ -308,7 +319,12 @@ func (e *Executor) Rebuild(ctx context.Context) error {
 	err = e.ensureInit(ctx, conn)
 	_ = conn.Close()
 	if err == nil {
-		err = e.lockExclusive(ctx)
+		lockCtx, cancel := context.WithTimeout(ctx, rebuildSwapWait)
+		err = e.lockExclusive(lockCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			err = errRebuildBusy
+		}
 	}
 	if err != nil {
 		_ = db.Close()
