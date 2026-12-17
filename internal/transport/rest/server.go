@@ -67,6 +67,10 @@ type Deps struct {
 	// Identifier is the identity composite (JWT + API-key + …).
 	Identifier identity.Identifier
 
+	// Catalogs lists the attached data sources for GET /v1/catalogs. Nil
+	// makes that route answer ERR_INTERNAL, as the MCP tool does.
+	Catalogs queryservice.CatalogLister
+
 	// Registry exposes datasource health + schema state for /v1/ready.
 	// Nil disables data-source readiness probing (liveness still works).
 	Registry *datasource.Registry

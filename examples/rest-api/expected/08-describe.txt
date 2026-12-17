@@ -1,0 +1,23 @@
+{
+  "table": "shop.main.products",
+  "columns": [
+    {
+      "name": "id",
+      "type": "BIGINT",
+      "nullable": true,
+      "masked": false
+    },
+    {
+      "name": "name",
+      "type": "VARCHAR",
+      "nullable": false,
+      "masked": false
+    },
+    {
+      "name": "price_cents",
+      "type": "BIGINT",
+      "nullable": false,
+      "masked": false
+    }
+  ]
+}

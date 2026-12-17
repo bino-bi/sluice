@@ -13,6 +13,9 @@ type QueryRequest struct {
 	// upstream user, ticket ref). Recorded on the audit access record as
 	// client_meta, size-capped server-side.
 	Meta map[string]string `json:"meta,omitempty"`
+	// TypedValues asks for column_types in the JSON answer and for every
+	// value as null, a string or a number in a fixed text form.
+	TypedValues bool `json:"typed_values,omitempty"`
 }
 
 // SampleRequest is the REST wire shape of POST /v1/sample. Rows and Rate
@@ -27,6 +30,9 @@ type SampleRequest struct {
 	Seed       *int64         `json:"seed,omitempty"`
 	Where      string         `json:"where,omitempty"`
 	Format     ResponseFormat `json:"format,omitempty"`
+	// Meta and TypedValues mean the same as on QueryRequest.
+	Meta        map[string]string `json:"meta,omitempty"`
+	TypedValues bool              `json:"typed_values,omitempty"`
 }
 
 // SampleMethod names a method of the sample endpoint. It is not a
@@ -52,14 +58,52 @@ const (
 
 // QueryResponse is the successful wire shape for a query.
 type QueryResponse struct {
-	QueryID   string   `json:"query_id"`
-	Columns   []string `json:"columns"`
-	Rows      [][]any  `json:"rows"`
-	RowCount  int64    `json:"row_count"`
-	Truncated bool     `json:"truncated"`
+	QueryID string   `json:"query_id"`
+	Columns []string `json:"columns"`
+	// ColumnTypes holds one DuckDB type name per column. It is set only
+	// when the request sets TypedValues.
+	ColumnTypes []string `json:"column_types,omitempty"`
+	Rows        [][]any  `json:"rows"`
+	RowCount    int64    `json:"row_count"`
+	Truncated   bool     `json:"truncated"`
 	// Warning is set on 200 responses that completed with a caveat,
 	// e.g. ERR_RESULT_TRUNCATED when a row cap stopped the stream.
 	Warning *QueryWarning `json:"warning,omitempty"`
+}
+
+// CatalogList is the body of GET /v1/catalogs.
+type CatalogList struct {
+	Catalogs []CatalogEntry `json:"catalogs"`
+}
+
+// CatalogEntry is one attached data source.
+type CatalogEntry struct {
+	Name    string `json:"name"`
+	Type    string `json:"type,omitempty"`
+	Healthy bool   `json:"healthy"`
+}
+
+// TableList is the body of GET /v1/catalogs/{catalog}/tables. NextCursor
+// is empty on the last page.
+type TableList struct {
+	Tables     []string `json:"tables"`
+	NextCursor string   `json:"next_cursor,omitempty"`
+}
+
+// TableDescription is the body of GET /v1/tables/{table}.
+type TableDescription struct {
+	Table   string            `json:"table"`
+	Columns []TableColumnInfo `json:"columns"`
+}
+
+// TableColumnInfo is one column of a described table. Mask names the mask
+// type when a column mask applies to the client.
+type TableColumnInfo struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Nullable bool     `json:"nullable"`
+	Masked   bool     `json:"masked"`
+	Mask     MaskType `json:"mask,omitempty"`
 }
 
 // QueryWarning carries a non-fatal error-catalog code alongside a

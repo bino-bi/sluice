@@ -21,6 +21,7 @@ import (
 	"github.com/bino-bi/sluice/internal/policy"
 	"github.com/bino-bi/sluice/internal/policycache"
 	"github.com/bino-bi/sluice/internal/rewriter"
+	pkgapi "github.com/bino-bi/sluice/pkg/apitypes"
 	pkgerr "github.com/bino-bi/sluice/pkg/errors"
 )
 
@@ -487,6 +488,12 @@ func (s *Service) execute(ctx context.Context, req QueryRequest, resumed bool) (
 		Applied:    dec.Applied,
 		Decision:   audit.DecisionAllow,
 		DurationMs: 0,
+	}
+	if len(rewriteResp.PostMasks) > 0 {
+		qr.PostMasked = make(map[int]pkgapi.MaskType, len(rewriteResp.PostMasks))
+		for _, pm := range rewriteResp.PostMasks {
+			qr.PostMasked[pm.ColumnIndex] = pm.Type
+		}
 	}
 	ar := &auditedRows{
 		inner:    resp.Rows,

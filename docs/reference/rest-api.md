@@ -10,6 +10,9 @@ Clients send SQL to Sluice over HTTP. The default address is `:8080`, set by `re
 |---|---|---|---|
 | `POST` | `/v1/query` | API key or JWT | Runs one SQL statement. |
 | `POST` | `/v1/sample` | API key or JWT | Returns a random sample of rows from one table. |
+| `GET` | `/v1/catalogs` | API key or JWT | Lists the catalogs the subject can see. See [Catalog routes](#catalog-routes). |
+| `GET` | `/v1/catalogs/{catalog}/tables` | API key or JWT | Lists the tables of one catalog that the subject may read, one page at a time. |
+| `GET` | `/v1/tables/{table}` | API key or JWT | Returns the columns of one table, with their types and masks. |
 | `GET` | `/v1/approvals/{id}` | API key or JWT | Returns the state of an approval to its owner. |
 | `POST` | `/v1/approvals/{id}/accept` | approval token | Accepts the approval. A `GET` returns an HTML page with a button that sends the `POST`. |
 | `POST` | `/v1/approvals/{id}/reject` | approval token | Rejects the approval. A `GET` returns such a page too. |
@@ -42,6 +45,7 @@ The table has 4 rows, so `truncated` is `true`.
 | `timeout_ms` | int | Query timeout. It also covers sending the result. Default `limits.queryTimeout`, at most `limits.maxQueryTimeout`. |
 | `format` | string | `json` (default) or `csv`. Without it the `Accept` header decides: `text/csv` gives CSV, `application/json` or `*/*` gives JSON. |
 | `meta` | object | String pairs for the audit record (`client_meta`). At most 16 pairs, 64-byte keys, 256-byte values. |
+| `typed_values` | bool | `true` adds `column_types` to a JSON answer and writes each value in a fixed text form. See [Typed values](#typed-values). Default `false`. |
 
 ## Response fields
 
@@ -49,6 +53,7 @@ The table has 4 rows, so `truncated` is `true`.
 |---|---|---|
 | `query_id` | string | Query id, also in the audit record. |
 | `columns` | array | Column names. |
+| `column_types` | array | Only with `typed_values`. One DuckDB type name per column, such as `DECIMAL(18,2)` or `TIMESTAMP WITH TIME ZONE`. |
 | `rows` | array | One array per row. |
 | `row_count` | int | Number of returned rows. |
 | `truncated` | bool | `true` when the row limit or `limits.maxResultBytes` cut the result. |
@@ -63,6 +68,45 @@ With `format: csv` the body is CSV:
 ```text
 --8<-- "examples/rest-api/expected/03-csv.txt"
 ```
+
+A CSV answer always has the header `X-Sluice-Column-Types`. It holds the column types as a JSON array, because a type name can hold a comma. A NULL is an empty field, the same as an empty string.
+
+## Typed values
+
+A client that loads the answer into a typed table needs the column types and values it can parse without loss. Set `typed_values` to `true`:
+
+```bash
+--8<-- "examples/rest-api/steps/05-typed.sh"
+```
+
+```json
+--8<-- "examples/rest-api/expected/05-typed.txt"
+```
+
+`column_types` follows `columns`, before `rows`. Each value is `null`, a string or a number:
+
+| Type | Value |
+|---|---|
+| `TINYINT`, `SMALLINT`, `INTEGER` and their unsigned types | number |
+| `BIGINT`, `UBIGINT`, `HUGEINT`, `UHUGEINT`, `BIGNUM` | string, such as `"9007199254740993"`. A JSON number above 2^53 loses digits in many clients. |
+| `FLOAT`, `DOUBLE` | number. `NaN`, `Infinity` and `-Infinity` are strings. |
+| `DECIMAL(p,s)` | string with `s` digits after the point, such as `"12.50"` |
+| `BOOLEAN` | string, `"true"` or `"false"` |
+| `DATE` | string, `YYYY-MM-DD` |
+| `TIME` | string, `hh:mm:ss` with a fraction when it is not zero |
+| `TIME WITH TIME ZONE` | string, `hh:mm:ss+hh:mm`, or `hh:mm:ss` and `Z` for UTC |
+| `TIMESTAMP` and its variants | string, RFC 3339 in UTC, such as `"2024-01-02T03:04:05.5Z"` |
+| `UUID` | string, such as `"fc5136ea-dda9-49b4-beb6-edd0d8c7acb4"` |
+| `BLOB` | string, base64 |
+| `INTERVAL` | string, such as `"1 months 2 days 3500000 microseconds"`. DuckDB casts it back to an `INTERVAL`. |
+| `VARCHAR`, `ENUM`, `BIT` | string |
+| `LIST`, `ARRAY`, `STRUCT`, `MAP`, `UNION`, `JSON` | string with the value as JSON text |
+
+- A column with a `fake`, `fpe` or `hmac_sha256` `hash` mask has the type `VARCHAR`. Its values are strings, because these masks can return text for any column type. A `jitter` mask keeps the column type.
+- An `ENUM` column has the type `ENUM`, without its values.
+- Inside JSON text, a date or time is an RFC 3339 timestamp in UTC, and a `UUID` or `BLOB` is base64.
+- A `JSON` value is read by the DuckDB driver first. A number in it above 2^53 can lose digits.
+- Without `typed_values` the answer is the same as before: no `column_types`, and the values keep their old form.
 
 ## Sample request fields
 
@@ -89,6 +133,8 @@ The response has the same fields and headers as for `POST /v1/query`.
 | `seed` | int | From `0` to `2147483647`. Without it Sluice picks a random seed. |
 | `where` | string | A SQL condition on the table. Policies check it like the SQL of a query. |
 | `format` | string | `json` (default) or `csv`, as for `POST /v1/query`. |
+| `meta` | object | String pairs for the audit record, as for `POST /v1/query`. |
+| `typed_values` | bool | Typed values, as for `POST /v1/query`. |
 
 | Method | Size | What it does |
 |---|---|---|
@@ -115,6 +161,7 @@ The response has the same fields and headers as for `POST /v1/query`.
 | `X-Query-Id` | The request got a query id. |
 | `X-Sluice-Applied-Policies` | A policy applied. Names, separated by commas. |
 | `WWW-Authenticate` | The credential is missing or wrong: 401 `ERR_UNAUTHORIZED`. |
+| `X-Sluice-Column-Types` | CSV only. The column types as a JSON array, sent before the body. |
 | `X-Sluice-Row-Count`, `X-Sluice-Truncated` | CSV only. HTTP trailers, sent after the body. |
 | `X-Sluice-Warning` | The same, when the result is truncated. |
 
@@ -141,6 +188,60 @@ An error is a JSON object. [Error codes](error-codes.md) lists every code with i
 An error after the body started, such as the query timeout while the result is sent, cannot change the status 200. A JSON body then ends without its closing bracket. For CSV, Sluice closes the connection, so the file does not end like a full one. The audit record of the result carries the error code.
 
 A 404 for an unknown path and a 405 are plain text. The approval routes answer 404 as `{"error": "not found"}`.
+
+## Catalog routes
+
+The catalog routes show what a subject may query. They give the same answers as the MCP tools `list_catalogs`, `list_tables` and `describe_table`. Policies decide what each subject sees: a table the subject may not read is not listed.
+
+`GET /v1/catalogs` lists the catalogs:
+
+```bash
+--8<-- "examples/rest-api/steps/06-catalogs.sh"
+```
+
+```json
+--8<-- "examples/rest-api/expected/06-catalogs.txt"
+```
+
+A catalog is hidden when the subject may read none of its known tables.
+
+`GET /v1/catalogs/{catalog}/tables` lists the tables of one catalog. The deny policy on `salaries` hides that table:
+
+```bash
+--8<-- "examples/rest-api/steps/07-tables.sh"
+```
+
+```json
+--8<-- "examples/rest-api/expected/07-tables.txt"
+```
+
+| Query parameter | Meaning |
+|---|---|
+| `schema` | Lists only the tables of this schema. |
+| `limit` | Tables per page. Default 500, at most 1000. |
+| `cursor` | The `next_cursor` of the page before. |
+
+`next_cursor` is set when more tables follow. Send it as `cursor` to get the next page.
+
+`GET /v1/tables/{table}` returns the columns of one table. `{table}` is a name as the table list returns it:
+
+```bash
+--8<-- "examples/rest-api/steps/08-describe.sh"
+```
+
+```json
+--8<-- "examples/rest-api/expected/08-describe.txt"
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Column name. |
+| `type` | Column type, as the data source reports it. |
+| `nullable` | `true` when the column can hold NULL. |
+| `masked` | `true` when a column mask applies to this subject. |
+| `mask` | The mask type, such as `hash`. Only when `masked` is `true`. |
+
+A table the subject may not read gives 403 `ACL_DENIED`. An unknown table gives 400 `ERR_SYNTAX`.
 
 ## Approval routes
 
@@ -170,7 +271,7 @@ The routes exist when the server config sets `approval.publicBaseUrl`. Send the 
 - A statement with a parameter such as `$1` gives 400 `ERR_UNSUPPORTED_SYNTAX`. [Request lifecycle](../architecture/request-lifecycle.md) lists the statement rules.
 - An unknown `format` or `Accept` value gives 400 `ERR_SYNTAX`. A request for Arrow output gives 400 `ERR_UNSUPPORTED_SYNTAX`.
 - A body over `rest.maxBodyBytes` gives 413 `ERR_PAYLOAD_TOO_LARGE`. A request longer than `rest.requestTimeout` gives 504 `ERR_TIMEOUT`.
-- `limits.globalRps` and `limits.perIpRps` limit `/v1/query`, `/v1/sample` and `GET /v1/approvals/{id}` before authentication: 429 `ERR_RATE_LIMITED`.
+- `limits.globalRps` and `limits.perIpRps` limit `/v1/query`, `/v1/sample`, the catalog routes and `GET /v1/approvals/{id}` before authentication: 429 `ERR_RATE_LIMITED`.
 
 ## See also
 

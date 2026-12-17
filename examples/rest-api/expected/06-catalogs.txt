@@ -1,0 +1,9 @@
+{
+  "catalogs": [
+    {
+      "name": "shop",
+      "type": "sqlite",
+      "healthy": true
+    }
+  ]
+}

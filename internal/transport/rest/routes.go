@@ -22,7 +22,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/ready", s.handleReady)
 	mux.HandleFunc("GET /v1/version", s.handleVersion)
 
-	// Protected data-plane endpoint.
+	// Protected data-plane endpoints.
 	authMW := identity.Middleware(identity.MiddlewareOptions{
 		Identifier: s.deps.Identifier,
 		Logger:     s.lg,
@@ -35,6 +35,9 @@ func (s *Server) routes() http.Handler {
 	limit := httpmw.RateLimit(s.deps.PerIPLimiter, s.deps.GlobalLimiter, s.denyRateLimited)
 	mux.Handle("POST /v1/query", limit(authMW(http.HandlerFunc(s.handleQuery))))
 	mux.Handle("POST /v1/sample", limit(authMW(http.HandlerFunc(s.handleSample))))
+	mux.Handle("GET /v1/catalogs", limit(authMW(http.HandlerFunc(s.handleListCatalogs))))
+	mux.Handle("GET /v1/catalogs/{catalog}/tables", limit(authMW(http.HandlerFunc(s.handleListTables))))
+	mux.Handle("GET /v1/tables/{table}", limit(authMW(http.HandlerFunc(s.handleDescribeTable))))
 
 	// Approval capability endpoints. Accept/reject are PUBLIC — the
 	// capability token in the request IS the authorisation, so no identity

@@ -38,10 +38,11 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 		User:       user,
 		Facts:      policy.NewRequestFacts(r.Header, identity.RemoteIP(r)),
 		Origin:     queryservice.OriginREST,
+		Metadata:   req.Meta,
 	})
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
-	s.serveResult(w, r, format, res)
+	s.serveResult(w, r, format, res, req.TypedValues)
 }

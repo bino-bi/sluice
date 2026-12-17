@@ -23,8 +23,9 @@ import (
 //
 // Rows are streamed one-at-a-time so large result sets do not require a
 // full in-memory buffer. We flush after the header section and then every
-// N rows so clients see progress.
-func renderJSON(w http.ResponseWriter, res *queryservice.QueryResult) error {
+// N rows so clients see progress. With typed set, "column_types" follows
+// "columns" and every value takes its typedValue form.
+func renderJSON(w http.ResponseWriter, res *queryservice.QueryResult, typed bool) error {
 	const flushEvery = 100
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -41,6 +42,17 @@ func renderJSON(w http.ResponseWriter, res *queryservice.QueryResult) error {
 	}
 	if err := json.NewEncoder(w).Encode(colNames); err != nil {
 		return err
+	}
+	var types []string
+	if typed {
+		types = columnTypes(res)
+		b, err := json.Marshal(types)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, `,"column_types":%s`, b); err != nil {
+			return err
+		}
 	}
 	// json.Encoder appends '\n'; the closing bracket / comma handling below
 	// accounts for that. We write the array key on a fresh line.
@@ -64,7 +76,14 @@ func renderJSON(w http.ResponseWriter, res *queryservice.QueryResult) error {
 		}
 		row := make([]any, len(scan))
 		for i, v := range scan {
-			row[i] = jsonSafe(v)
+			switch {
+			case !typed:
+				row[i] = jsonSafe(v)
+			case textColumn(res, i):
+				row[i] = typedText(v, types[i])
+			default:
+				row[i] = typedValue(v, types[i])
+			}
 		}
 		if rowIdx > 0 {
 			if _, err := w.Write([]byte{','}); err != nil {

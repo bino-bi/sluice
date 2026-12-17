@@ -239,6 +239,10 @@ type QueryResult struct {
 	Applied    []pkgapi.AppliedPolicy
 	Decision   string
 	DurationMs int64
+	// PostMasked maps the index of each result column that a post-query
+	// mask rewrites in Go to its mask type. Such values can differ in type
+	// from Columns.
+	PostMasked map[int]pkgapi.MaskType
 }
 
 // Dependency interfaces. Using narrow interfaces at this boundary lets

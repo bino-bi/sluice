@@ -10,6 +10,7 @@ import (
 	"github.com/bino-bi/sluice/internal/identity"
 	"github.com/bino-bi/sluice/internal/parser"
 	"github.com/bino-bi/sluice/internal/policy"
+	"github.com/bino-bi/sluice/internal/rewriter"
 	"github.com/bino-bi/sluice/internal/schema"
 	pkgapi "github.com/bino-bi/sluice/pkg/apitypes"
 	pkgerr "github.com/bino-bi/sluice/pkg/errors"
@@ -265,19 +266,47 @@ func qualifiedName(t parser.TableRef) string {
 // of a table policy denies it. Errors propagate untouched (schema.Cache
 // already returns domain-appropriate sentinels).
 func (s *Service) DescribeTable(ctx context.Context, ref parser.TableRef, user *identity.UserCtx, facts *policy.RequestFacts) (*schema.Entry, error) {
+	entry, _, err := s.describe(ctx, ref, user, facts)
+	return entry, err
+}
+
+// DescribeTableMasks is DescribeTable plus the enforced column masks that
+// apply to user on ref, keyed by column name as the entry lists it. The
+// masks come from the same policy decision as the access check.
+func (s *Service) DescribeTableMasks(ctx context.Context, ref parser.TableRef, user *identity.UserCtx, facts *policy.RequestFacts) (*schema.Entry, map[string]pkgapi.MaskType, error) {
+	entry, dec, err := s.describe(ctx, ref, user, facts)
+	if err != nil {
+		return nil, nil, err
+	}
+	key := parser.FoldASCII(ref.Catalog + "." + ref.Schema + "." + ref.Table)
+	masks := map[string]pkgapi.MaskType{}
+	for _, c := range entry.Columns {
+		if m, ok := rewriter.MaskForColumn(dec.ColumnMasks, key, c.Name); ok {
+			masks[c.Name] = m.Type
+		}
+	}
+	return entry, masks, nil
+}
+
+func (s *Service) describe(ctx context.Context, ref parser.TableRef, user *identity.UserCtx, facts *policy.RequestFacts) (*schema.Entry, *policy.Decision, error) {
 	if s.opts.Schema == nil {
-		return nil, pkgerr.New(pkgerr.CodeInternal).WithMessage("schema cache not configured")
+		return nil, nil, pkgerr.New(pkgerr.CodeInternal).WithMessage("schema cache not configured")
 	}
 	release, err := s.admit(ctx, user)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer release()
-	if !s.tableVisible(ctx, user, facts, ref) {
-		return nil, pkgerr.New(pkgerr.CodeACLDenied).WithMessage("access to table denied")
+	dec, ok := s.tableDecision(ctx, user, facts, ref)
+	if !ok {
+		return nil, nil, pkgerr.New(pkgerr.CodeACLDenied).WithMessage("access to table denied")
 	}
 	key := schema.Key{Catalog: ref.Catalog, Schema: ref.Schema, Table: ref.Table}
-	return s.opts.Schema.Get(ctx, key)
+	entry, err := s.opts.Schema.Get(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return entry, dec, nil
 }
 
 // AccessibleTables returns one page of the tables (optionally restricted
@@ -325,15 +354,22 @@ func (s *Service) loadCatalogs(ctx context.Context, catalog string) {
 // of the request, so a policy on headers or the client IP decides as for a
 // query.
 func (s *Service) tableVisible(ctx context.Context, user *identity.UserCtx, facts *policy.RequestFacts, ref parser.TableRef) bool {
+	_, ok := s.tableDecision(ctx, user, facts, ref)
+	return ok
+}
+
+// tableDecision returns the policy decision for a read of ref and whether
+// it lets user see the table.
+func (s *Service) tableDecision(ctx context.Context, user *identity.UserCtx, facts *policy.RequestFacts, ref parser.TableRef) (*policy.Decision, bool) {
 	if s.opts.Policy == nil {
-		return false
+		return nil, false
 	}
 	dec, err := s.opts.Policy.Evaluate(ctx, policy.Input{
 		User: user, Tables: []parser.TableRef{ref}, Action: pkgapi.ActionSelect,
 		Request: facts,
 	})
 	if err != nil || dec == nil {
-		return false
+		return nil, false
 	}
-	return dec.Outcome != policy.OutcomeDeny
+	return dec, dec.Outcome != policy.OutcomeDeny
 }

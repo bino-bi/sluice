@@ -622,6 +622,7 @@ func (d *runtimeDeps) buildServeListeners(ctx context.Context) error {
 		Service:    d.service,
 		Identifier: d.identifier,
 		Registry:   d.sourceReg,
+		Catalogs:   registryCatalogLister{r: d.sourceReg},
 		Approvals:  approvalGateway(d.approvals),
 		Logger:     d.log,
 		AuthFailed: d.authFailed("rest"),
