@@ -25,8 +25,8 @@ import (
 var dsnRE = regexp.MustCompile(`^([^:@]+)(?::([^@]*))?@tcp\(([^)]+)\)/([^?]+)`)
 
 // TestSchemaIgnoresDeadCatalog checks that Schema reports what DuckDB's
-// information_schema reports, and that it still works when another
-// attached catalog is down. The other catalog is the same server, reached
+// information_schema reports, also for a view whose base table is gone,
+// and that it still works when another attached catalog is down. The other catalog is the same server, reached
 // through a local TCP proxy that the test stops.
 func TestSchemaIgnoresDeadCatalog(t *testing.T) {
 	dsn := os.Getenv("MYSQL_DSN")
@@ -92,12 +92,16 @@ func TestSchemaIgnoresDeadCatalog(t *testing.T) {
 		fmt.Sprintf("CREATE VIEW v_orders_%d AS SELECT id, amount FROM orders_%d", suffix, suffix),
 		"CREATE DATABASE " + extra,
 		"CREATE TABLE " + extra + ".t (x INT)",
+		fmt.Sprintf("CREATE TABLE gone_%d (id INT)", suffix),
+		fmt.Sprintf("CREATE VIEW broken_%d AS SELECT id FROM gone_%d", suffix, suffix),
+		fmt.Sprintf("DROP TABLE gone_%d", suffix),
 	} {
 		exec(stmt)
 	}
 	t.Cleanup(func() {
 		for _, stmt := range []string{
 			fmt.Sprintf("DROP VIEW v_orders_%d", suffix),
+			fmt.Sprintf("DROP VIEW broken_%d", suffix),
 			fmt.Sprintf("DROP TABLE orders_%d", suffix),
 			"DROP TABLE `" + odd + "`",
 			"DROP DATABASE " + extra,
@@ -122,6 +126,9 @@ func TestSchemaIgnoresDeadCatalog(t *testing.T) {
 	}
 	if !hasTable(got, database, odd) || !hasTable(got, extra, "t") {
 		t.Fatalf("Schema lacks the fixture: %+v", got)
+	}
+	if hasTable(got, database, fmt.Sprintf("broken_%d", suffix)) {
+		t.Fatalf("Schema lists the view whose base table is gone: %+v", got)
 	}
 
 	// DuckDB keeps the table list of a mysql catalog once read, so the

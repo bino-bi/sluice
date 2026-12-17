@@ -191,9 +191,12 @@ func (d *driver) resolvePassword(ctx context.Context, opts pkgds.AttachOptions) 
 }
 
 // mysqlTables lists what DuckDB's mysql catalog shows: the tables and
-// views of every database except the system ones.
-const mysqlTables = `SELECT table_schema, table_name FROM information_schema.tables
-WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')`
+// views of every database except the system ones. A view whose base table
+// is gone has no columns there, and DuckDB does not know it.
+const mysqlTables = `SELECT t.table_schema, t.table_name FROM information_schema.tables t
+WHERE t.table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+  AND EXISTS (SELECT 1 FROM information_schema.columns c
+              WHERE c.table_schema = t.table_schema AND c.table_name = t.table_name)`
 
 // Schema lists the tables through mysql_query and reads their columns
 // with pragma_table_info, so the types are DuckDB's. DuckDB's

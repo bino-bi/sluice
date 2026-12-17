@@ -6,10 +6,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	_ "modernc.org/sqlite"
@@ -252,4 +255,98 @@ func TestSchemaMatchesInformationSchema(t *testing.T) {
 			t.Errorf("Schema %s:\n got  %+v\n want %+v", name, got, want)
 		}
 	}
+}
+
+// attachTables writes a SQLite file with n small tables, attaches it as
+// catalog wide and returns the driver and the connection.
+func attachTables(tb testing.TB, n int) (pkgds.DataSource, *sql.Conn) {
+	tb.Helper()
+	ctx := context.Background()
+	path := filepath.Join(tb.TempDir(), "wide.sqlite")
+	fx, err := sql.Open("sqlite", path)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tx, err := fx.BeginTx(ctx, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	for i := range n {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE t%d (id INTEGER, name TEXT, v REAL)`, i)); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		tb.Fatal(err)
+	}
+	if err := fx.Close(); err != nil {
+		tb.Fatal(err)
+	}
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { _ = db.Close() })
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() { _ = conn.Close() })
+	ds, err := newDriver(ctx, pkgds.Spec{Name: "wide", Type: Type, Raw: map[string]any{"path": path}})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if err := ds.Attach(ctx, conn, pkgds.AttachOptions{}); err != nil {
+		tb.Fatal(err)
+	}
+	return ds, conn
+}
+
+// fastestSchema returns the shortest of three Schema runs.
+func fastestSchema(t *testing.T, ds pkgds.DataSource, conn *sql.Conn) time.Duration {
+	t.Helper()
+	best := time.Duration(math.MaxInt64)
+	for range 3 {
+		start := time.Now()
+		if _, err := ds.Schema(context.Background(), conn); err != nil {
+			t.Fatal(err)
+		}
+		best = min(best, time.Since(start))
+	}
+	return best
+}
+
+// TestSchemaTimeGrowsLinearly reads 100 and 800 tables. Linear work takes
+// about 8 times as long for 800. One statement per table outside a
+// transaction made it about 30 times, because each statement read the
+// table list of the file again.
+func TestSchemaTimeGrowsLinearly(t *testing.T) {
+	small, smallConn := attachTables(t, 100)
+	large, largeConn := attachTables(t, 800)
+	ts := fastestSchema(t, small, smallConn)
+	tl := fastestSchema(t, large, largeConn)
+	ratio := float64(tl) / float64(ts)
+	t.Logf("100 tables: %v, 800 tables: %v, ratio %.1f", ts, tl, ratio)
+	if ratio > 16 {
+		t.Errorf("800 tables took %v, 100 took %v: ratio %.1f, want about 8", tl, ts, ratio)
+	}
+}
+
+func BenchmarkSchema2000Tables(b *testing.B) {
+	ds, conn := attachTables(b, 2000)
+	ctx := context.Background()
+	b.Run("pragma_table_info", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := ds.Schema(ctx, conn); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("information_schema", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := common.IntrospectCatalog(ctx, conn, "wide"); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
