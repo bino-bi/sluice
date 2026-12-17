@@ -7,6 +7,8 @@ Entries for each release are grouped into **Added**, **Changed**, **Deprecated**
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-18
+
 ### Added
 
 - **`POST /v1/sample` returns a random sample of one table.** The request names `table`, optional `columns`, either `rows` or `rate`, a `method` (`reservoir`, `bernoulli`, `system` or `stratified`), `stratify_by`, `seed` and a `where` predicate. Sluice builds a SELECT from the request and runs it through the normal query path. Access policies, row filters, column masks, rewrite policies, limits, budgets and approvals apply. Row filters run before the sample, so the sample holds only rows the subject may see. `stratified` keeps the mix of the `stratify_by` values and drops groups below `sample.minGroupRows` (default 10). `rows` is capped by `sample.maxRows` (default 10000) and `limits.maxRows`. A `rate` sample is capped by `limits.maxRows` only. With the same seed and data, `reservoir` and `stratified` return the same rows. The audit record carries `extras.action: sample` and the request in `extras.sample`. The new metric `sluice_sample_requests_total{method}` counts the requests.
@@ -428,7 +430,8 @@ Everything below landed between 2026-04-19 and 2026-04-20 across ten implementat
 
 ---
 
-[Unreleased]: https://github.com/bino-bi/sluice/compare/v0.1.0-rc.3...HEAD
+[Unreleased]: https://github.com/bino-bi/sluice/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/bino-bi/sluice/compare/v0.1.0-rc.3...v0.1.0
 [0.1.0-rc.3]: https://github.com/bino-bi/sluice/compare/v0.1.0-rc.2...v0.1.0-rc.3
 [0.1.0-rc.2]: https://github.com/bino-bi/sluice/compare/v0.1.0-rc.1...v0.1.0-rc.2
 [0.1.0-rc.1]: https://github.com/bino-bi/sluice/releases/tag/v0.1.0-rc.1
