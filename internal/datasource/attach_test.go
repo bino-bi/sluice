@@ -206,14 +206,17 @@ func TestSetRecovery_FailFastDoesNothing(t *testing.T) {
 }
 
 // A rebuild must not trade a source that works for one that came back.
-func TestSetRecovery_RebuildKeepsOldInstanceWhenAWorkingSourceFails(t *testing.T) {
+// The recovered source comes first, so AttachHook sees it attach before
+// the working source fails: that result must not count.
+func TestSetRecovery_FailedRebuildKeepsTheDetachedSet(t *testing.T) {
 	attachErrs.Store("kp-bad", errors.New("connection refused"))
-	r := newAttachRegistry(t, false, "kp-good", "kp-bad")
+	r := newAttachRegistry(t, false, "kp-bad", "kp-good")
 	hook := r.AttachHook()
 	if err := hook(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	rebuildErr := make(chan error, 1)
+	var mu sync.Mutex
+	rebuilds := 0
 	r.SetRecovery(datasource.Recovery{
 		Scratch: func(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
 			return fn(ctx, nil)
@@ -221,28 +224,28 @@ func TestSetRecovery_RebuildKeepsOldInstanceWhenAWorkingSourceFails(t *testing.T
 		Rebuild: func(ctx context.Context) error {
 			// kp-bad works again, kp-good fails on the new instance.
 			attachErrs.Store("kp-good", errors.New("gone"))
+			defer attachErrs.Store("kp-good", nil)
 			err := hook(ctx, nil)
-			select {
-			case rebuildErr <- err:
-			default:
+			if err == nil || !strings.Contains(err.Error(), `"kp-good"`) {
+				t.Errorf("rebuild hook = %v, want the error of kp-good", err)
 			}
+			mu.Lock()
+			rebuilds++
+			mu.Unlock()
 			return err
 		},
 	})
 	attachErrs.Store("kp-bad", nil)
-	select {
-	case err := <-rebuildErr:
-		if err == nil || !strings.Contains(err.Error(), `"kp-good"`) {
-			t.Fatalf("rebuild = %v, want the error of kp-good", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no rebuild")
+	// The loop keeps trying after a failed rebuild.
+	waitFor(t, "two rebuilds", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return rebuilds >= 2
+	})
+	if !r.Detached("kp-bad") {
+		t.Error("kp-bad attached although every rebuild failed")
 	}
-	attachErrs.Store("kp-good", nil)
 	if r.Detached("kp-good") {
 		t.Error("kp-good detached by a failed rebuild")
-	}
-	if !r.Detached("kp-bad") {
-		t.Error("kp-bad attached although the rebuild failed")
 	}
 }

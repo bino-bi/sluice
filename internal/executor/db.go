@@ -5,6 +5,7 @@ package executor
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -68,6 +69,11 @@ type Executor struct {
 	// until QueryContext returns. The result is complete by then, so it
 	// can be read even when its catalog is detached.
 	attachMu sync.RWMutex
+
+	// exclusiveRuns counts the Exclusive calls that ran fn. A Rebuild
+	// that saw it change while it attached drops its new instance: the
+	// call may have changed a catalog that the new instance has as before.
+	exclusiveRuns atomic.Uint64
 }
 
 // New opens the embedded DuckDB instance and returns an Executor. A
@@ -255,6 +261,7 @@ func (e *Executor) exclusiveOn(ctx context.Context, db *sql.DB, conn *sql.Conn, 
 	if err := e.ensureInit(ctx, conn); err != nil {
 		return true, err
 	}
+	e.exclusiveRuns.Add(1)
 	return true, fn(ctx, conn)
 }
 
@@ -273,14 +280,20 @@ func (e *Executor) lockExclusive(ctx context.Context) error {
 	return nil
 }
 
+// errRebuildRace is returned by Rebuild when an Exclusive call ran while
+// the new instance was attached.
+var errRebuildRace = errors.New("executor: the instance changed during the rebuild, try again")
+
 // Rebuild opens a new DuckDB instance, runs the attach hook and the
 // hardening on it, and then serves every new connection from it. A source
 // that could not be attached at start can only be attached this way: the
-// hardened instance refuses an ATTACH of postgres and mysql. Queries do
-// not start while the new instance attaches. Results that are already
-// open keep reading from the old instance. On an error the old instance
-// stays in use.
+// hardened instance refuses an ATTACH of postgres and mysql. The new
+// instance is attached and hardened before any query can reach it, and
+// queries keep running on the old one meanwhile. Only the swap holds the
+// write lock. Results that are already open keep reading from the old
+// instance. On an error the old instance stays in use.
 func (e *Executor) Rebuild(ctx context.Context) error {
+	runs := e.exclusiveRuns.Load()
 	db, err := openDB(e.cfg)
 	if err != nil {
 		return err
@@ -290,19 +303,24 @@ func (e *Executor) Rebuild(ctx context.Context) error {
 		_ = db.Close()
 		return fmt.Errorf("%w: %w", ErrOpen, err)
 	}
-	if err := e.lockExclusive(ctx); err != nil {
-		_ = conn.Close()
-		_ = db.Close()
-		return err
-	}
-	defer e.attachMu.Unlock()
+	// db is private to this call until the swap, so nothing else can use
+	// it before ensureInit has hardened it.
 	err = e.ensureInit(ctx, conn)
 	_ = conn.Close()
+	if err == nil {
+		err = e.lockExclusive(ctx)
+	}
 	if err != nil {
 		_ = db.Close()
 		return err
 	}
+	if e.exclusiveRuns.Load() != runs {
+		e.attachMu.Unlock()
+		_ = db.Close()
+		return errRebuildRace
+	}
 	old := e.db.Swap(db)
+	e.attachMu.Unlock()
 	// Connections still in use keep the old instance alive until they
 	// close.
 	_ = old.Close()
@@ -351,11 +369,16 @@ func (e *Executor) ensureInit(ctx context.Context, conn *sql.Conn) error {
 }
 
 // Scratch runs fn on a connection of a new in-memory DuckDB instance and
-// closes the instance afterwards. The instance is not hardened and holds
-// nothing else, so it only serves to test whether a data source can be
-// attached. No query of a client runs on it.
-func Scratch(ctx context.Context, fn func(ctx context.Context, conn *sql.Conn) error) error {
-	db, err := openDB(Config{MaxOpen: 1, MaxIdle: 1})
+// closes the instance afterwards. It loads extensions from the same
+// extension directory as the query instance. The instance is not
+// hardened and holds nothing else, so it only serves to test whether a
+// data source can be attached. No query of a client runs on it.
+func (e *Executor) Scratch(ctx context.Context, fn func(ctx context.Context, conn *sql.Conn) error) error {
+	db, err := openDB(Config{
+		MaxOpen: 1,
+		MaxIdle: 1,
+		Harden:  HardenConfig{ExtensionDirectory: e.cfg.Harden.ExtensionDirectory},
+	})
 	if err != nil {
 		return err
 	}

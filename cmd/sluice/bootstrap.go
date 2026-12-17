@@ -275,7 +275,7 @@ func (d *runtimeDeps) buildCore(ctx context.Context, serverCfgPath, policyDir st
 		Logger: d.log,
 	})
 	d.sourceReg.SetRecovery(datasource.Recovery{
-		Scratch:  executor.Scratch,
+		Scratch:  d.exec.Scratch,
 		Rebuild:  d.exec.Rebuild,
 		Attached: d.schemaCache.InvalidateCatalog,
 	})

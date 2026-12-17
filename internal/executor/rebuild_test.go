@@ -94,7 +94,8 @@ func TestRebuildSwapsToANewHardenedInstance(t *testing.T) {
 
 func TestScratchRunsOnAFreshInstance(t *testing.T) {
 	ctx := context.Background()
-	err := executor.Scratch(ctx, func(ctx context.Context, conn *sql.Conn) error {
+	e := newExec(t, executor.Config{})
+	err := e.Scratch(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		_, err := conn.ExecContext(ctx, "ATTACH ':memory:' AS probe")
 		return err
 	})
@@ -102,7 +103,93 @@ func TestScratchRunsOnAFreshInstance(t *testing.T) {
 		t.Fatalf("Scratch: %v", err)
 	}
 	want := errors.New("boom")
-	if err := executor.Scratch(ctx, func(context.Context, *sql.Conn) error { return want }); !errors.Is(err, want) {
+	if err := e.Scratch(ctx, func(context.Context, *sql.Conn) error { return want }); !errors.Is(err, want) {
 		t.Fatalf("Scratch = %v, want the error of fn", err)
+	}
+}
+
+// The images ship some extensions only in the configured directory, so
+// the scratch instance must load them from there too.
+func TestScratchUsesTheExtensionDirectory(t *testing.T) {
+	dir := t.TempDir()
+	e := newExec(t, executor.Config{Harden: executor.HardenConfig{ExtensionDirectory: dir}})
+	var got string
+	err := e.Scratch(context.Background(), func(ctx context.Context, conn *sql.Conn) error {
+		return conn.QueryRowContext(ctx, "SELECT current_setting('extension_directory')").Scan(&got)
+	})
+	if err != nil {
+		t.Fatalf("Scratch: %v", err)
+	}
+	if got != dir {
+		t.Fatalf("extension_directory = %q, want %q", got, dir)
+	}
+}
+
+// Queries keep running on the old instance while the new one attaches.
+func TestRebuildDoesNotBlockQueriesWhileItAttaches(t *testing.T) {
+	var block atomic.Bool
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	e := newExec(t, executor.Config{
+		MaxOpen: 4,
+		AttachHook: func(context.Context, *sql.Conn) error {
+			if block.Load() {
+				close(entered)
+				<-release
+			}
+			return nil
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	block.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- e.Rebuild(ctx) }()
+	<-entered
+	if _, err := runQuery(ctx, e, "SELECT 1"); err != nil {
+		t.Fatalf("query during rebuild: %v", err)
+	}
+	if err := e.Ping(ctx); err != nil {
+		t.Fatalf("ping during rebuild: %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+}
+
+// An Exclusive call that runs while the new instance attaches may change
+// a catalog the new instance has as before, so the rebuild is dropped.
+func TestRebuildDropsTheNewInstanceAfterAnExclusiveCall(t *testing.T) {
+	var gen atomic.Int32
+	var block atomic.Bool
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	e := newExec(t, executor.Config{
+		MaxOpen: 4,
+		AttachHook: func(ctx context.Context, conn *sql.Conn) error {
+			if block.Load() {
+				close(entered)
+				<-release
+			}
+			_, err := conn.ExecContext(ctx, fmt.Sprintf("ATTACH ':memory:' AS cat_%d", gen.Add(1)))
+			return err
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	block.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- e.Rebuild(ctx) }()
+	<-entered
+	if err := e.Exclusive(ctx, func(context.Context, *sql.Conn) error { return nil }); err != nil {
+		t.Fatalf("Exclusive: %v", err)
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("Rebuild succeeded after an Exclusive call")
+	}
+	if !hasCatalog(t, e, "cat_1") {
+		t.Fatal("the old instance was replaced")
 	}
 }

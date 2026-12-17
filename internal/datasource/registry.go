@@ -130,10 +130,10 @@ type Registry struct {
 	detached map[string]bool
 	// recovery attaches detached sources again; nil until SetRecovery.
 	recovery *Recovery
-	// mustAttach is set during a rebuild: the sources the old instance
-	// has. AttachHook fails when one of them fails, so the rebuild keeps
-	// the old instance instead of losing a source that works.
-	mustAttach map[string]bool
+	// rebuild is set while the executor builds a new instance. AttachHook
+	// then records its results there instead of in detached: they only
+	// hold once the new instance is in use.
+	rebuild *rebuildState
 	// kick wakes the attach loop when a source becomes detached.
 	kick     chan struct{}
 	attachWG sync.WaitGroup
@@ -383,7 +383,7 @@ func (r *Registry) AttachHook() AttachHook {
 		for k, v := range r.sources {
 			sources[k] = v
 		}
-		mustAttach := r.mustAttach
+		rb := r.rebuild
 		r.mu.RUnlock()
 
 		for _, name := range order {
@@ -400,10 +400,18 @@ func (r *Registry) AttachHook() AttachHook {
 			attachCtx, cancel := context.WithTimeout(ctx, r.opts.AttachTimeout)
 			err := r.attach(attachCtx, conn, ds)
 			cancel()
-			if err != nil && mustAttach[name] {
+			if rb == nil {
+				r.setDetached(ctx, name, err)
+				continue
+			}
+			// A source the old instance has must not get lost: the
+			// rebuild fails and the old instance stays.
+			if err != nil && rb.must[name] {
 				return fmt.Errorf("datasource %q: attach: %w", name, err)
 			}
-			r.setDetached(ctx, name, err)
+			r.mu.Lock()
+			rb.results[name] = err
+			r.mu.Unlock()
 		}
 		return nil
 	}

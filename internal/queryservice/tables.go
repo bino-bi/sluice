@@ -189,6 +189,11 @@ func (s *Service) ListTables(ctx context.Context, catalog, schemaName string, us
 	}
 	defer release()
 	if s.catalogDown(catalog) {
+		// A caller who cannot see the catalog gets the empty list it got
+		// before, so the error does not tell it that the catalog exists.
+		if s.catalogHidden(ctx, user, facts, catalog) {
+			return []parser.TableRef{}, "", nil
+		}
 		return nil, "", sourceUnavailable(catalog)
 	}
 	s.loadCatalogs(ctx, catalog)
@@ -399,6 +404,26 @@ func (s *Service) tableDecision(ctx context.Context, user *identity.UserCtx, fac
 		return nil, false
 	}
 	return dec, dec.Outcome != policy.OutcomeDeny
+}
+
+// catalogHidden applies the rule of ListCatalogs: a catalog is hidden from
+// user when the schema cache knows tables of it and policy denies all of
+// them.
+func (s *Service) catalogHidden(ctx context.Context, user *identity.UserCtx, facts *policy.RequestFacts, catalog string) bool {
+	if s.opts.Schema == nil {
+		return false
+	}
+	known := false
+	for _, e := range s.opts.Schema.All() {
+		if e == nil || e.Key.Catalog != catalog {
+			continue
+		}
+		known = true
+		if s.tableVisible(ctx, user, facts, parser.TableRef{Catalog: e.Key.Catalog, Schema: e.Key.Schema, Table: e.Key.Table}) {
+			return false
+		}
+	}
+	return known
 }
 
 // catalogDown reports whether the data source of catalog is not attached

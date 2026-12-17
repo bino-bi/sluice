@@ -58,6 +58,12 @@ func (r *Registry) SetRecovery(rec Recovery) {
 	go r.attachLoop(ctx)
 }
 
+// rebuildState collects what AttachHook sees on the new instance.
+type rebuildState struct {
+	must    map[string]bool  // attached on the old instance
+	results map[string]error // attach result per source
+}
+
 func (r *Registry) attachLoop(ctx context.Context) {
 	defer r.attachWG.Done()
 	wait := r.opts.AttachRetryStart
@@ -116,23 +122,31 @@ func (r *Registry) retryAttach(ctx context.Context) bool {
 	if len(ready) == 0 {
 		return false
 	}
+	rb := &rebuildState{must: map[string]bool{}, results: map[string]error{}}
 	r.mu.Lock()
-	r.mustAttach = map[string]bool{}
 	for _, name := range r.order {
 		if !r.detached[name] {
-			r.mustAttach[name] = true
+			rb.must[name] = true
 		}
 	}
+	r.rebuild = rb
 	r.mu.Unlock()
 	err := rec.Rebuild(ctx)
 	r.mu.Lock()
-	r.mustAttach = nil
+	r.rebuild = nil
+	results := rb.results
 	r.mu.Unlock()
 	if err != nil {
+		// The old instance stays, so the detached set stays as it was.
 		r.log.WarnContext(ctx, "datasource: rebuild of the query instance failed",
 			slog.String("error", err.Error()),
 		)
 		return false
+	}
+	for _, name := range r.order {
+		if res, ok := results[name]; ok {
+			r.setDetached(ctx, name, res)
+		}
 	}
 	r.mu.RLock()
 	pool := r.pool
