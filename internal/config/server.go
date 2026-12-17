@@ -40,6 +40,10 @@ type RESTConfig struct {
 	TLS            *TLSConfig    `mapstructure:"tls"`
 	MaxBodyBytes   int64         `mapstructure:"maxBodyBytes"`
 	RequestTimeout time.Duration `mapstructure:"requestTimeout"`
+	// ReadyDetails adds the name and the last error of each unhealthy
+	// data source to GET /v1/ready. That route needs no login, so only
+	// turn it on where nobody but a trusted caller reaches the REST port.
+	ReadyDetails bool `mapstructure:"readyDetails"`
 }
 
 // MCPConfig configures the Model Context Protocol transport.

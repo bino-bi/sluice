@@ -27,12 +27,21 @@ type SQLConn interface {
 // implementation does not satisfy SQLConn.
 var errInvalidConn = errors.New("datasource: pool did not return a *sql.Conn")
 
-// NewSQLPool adapts a *sql.DB (the executor's pool) to ConnProvider so
-// the health sweep can borrow probe connections. The returned conns
-// satisfy SQLConn, which Probe requires.
-func NewSQLPool(db *sql.DB) ConnProvider { return sqlPool{db: db} }
+// errDetached is returned by Probe for a source that is not attached.
+var errDetached = errors.New("datasource: not attached")
 
-type sqlPool struct{ db *sql.DB }
+// SQLConnSource hands out *sql.Conn. Satisfied by *sql.DB and by the
+// executor, whose instance can be replaced.
+type SQLConnSource interface {
+	Conn(ctx context.Context) (*sql.Conn, error)
+}
+
+// NewSQLPool adapts a SQLConnSource (the executor's pool) to ConnProvider
+// so the health sweep can borrow probe connections. The returned conns
+// satisfy SQLConn, which Probe requires.
+func NewSQLPool(db SQLConnSource) ConnProvider { return sqlPool{db: db} }
+
+type sqlPool struct{ db SQLConnSource }
 
 func (p sqlPool) Conn(ctx context.Context) (ConnCloser, error) {
 	c, err := p.db.Conn(ctx)

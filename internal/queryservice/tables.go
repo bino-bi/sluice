@@ -4,6 +4,7 @@ package queryservice
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"github.com/bino-bi/sluice/internal/audit"
@@ -187,6 +188,9 @@ func (s *Service) ListTables(ctx context.Context, catalog, schemaName string, us
 		return nil, "", err
 	}
 	defer release()
+	if s.catalogDown(catalog) {
+		return nil, "", sourceUnavailable(catalog)
+	}
 	s.loadCatalogs(ctx, catalog)
 	return s.listVisible(ctx, user, facts, page, func(e *schema.Entry) bool {
 		if e.Key.Catalog != catalog {
@@ -214,8 +218,19 @@ func (s *Service) listVisible(ctx context.Context, user *identity.UserCtx, facts
 	}
 
 	candidates := make([]parser.TableRef, 0, 64)
+	down := map[string]bool{}
 	for _, e := range s.opts.Schema.All() {
 		if e == nil || !match(e) {
+			continue
+		}
+		// The cache may still hold the tables of a source that is down.
+		// They cannot be read, so they are not listed.
+		isDown, ok := down[e.Key.Catalog]
+		if !ok {
+			isDown = s.catalogDown(e.Key.Catalog)
+			down[e.Key.Catalog] = isDown
+		}
+		if isDown {
 			continue
 		}
 		candidates = append(candidates, parser.TableRef{
@@ -310,6 +325,9 @@ func (s *Service) describe(ctx context.Context, ref parser.TableRef, user *ident
 	if !ok {
 		return nil, nil, pkgerr.New(pkgerr.CodeACLDenied).WithMessage("access to table denied")
 	}
+	if s.catalogDown(ref.Catalog) {
+		return nil, nil, sourceUnavailable(ref.Catalog)
+	}
 	key := schema.Key{Catalog: ref.Catalog, Schema: ref.Schema, Table: ref.Table}
 	entry, err := s.opts.Schema.Get(ctx, key)
 	if err != nil {
@@ -349,7 +367,7 @@ func (s *Service) loadCatalogs(ctx context.Context, catalog string) {
 		if catalog != "" && c != catalog {
 			continue
 		}
-		if s.opts.SourceDown != nil && s.opts.SourceDown(c) {
+		if s.catalogDown(c) {
 			continue
 		}
 		want = append(want, c)
@@ -381,4 +399,18 @@ func (s *Service) tableDecision(ctx context.Context, user *identity.UserCtx, fac
 		return nil, false
 	}
 	return dec, dec.Outcome != policy.OutcomeDeny
+}
+
+// catalogDown reports whether the data source of catalog is not attached
+// or failed its last health test.
+func (s *Service) catalogDown(catalog string) bool {
+	if s.opts.SourceDetached != nil && s.opts.SourceDetached(catalog) {
+		return true
+	}
+	return s.opts.SourceDown != nil && s.opts.SourceDown(catalog)
+}
+
+func sourceUnavailable(catalog string) error {
+	return pkgerr.New(pkgerr.CodeDataSourceUnavailable).
+		WithMessage(fmt.Sprintf("data source %q is unavailable", catalog))
 }

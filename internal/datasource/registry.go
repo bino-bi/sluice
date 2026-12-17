@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,9 +64,22 @@ type Options struct {
 	HealthTimeout time.Duration
 
 	// FailFast rejects New with an error if any data source fails to
-	// construct. Otherwise failing data sources are skipped and the
-	// Registry starts in "degraded" mode.
+	// construct, and makes AttachHook fail on the first attach error.
+	// Otherwise failing data sources are skipped and the Registry starts
+	// in "degraded" mode: a source that cannot be attached stays
+	// unhealthy and is attached again later (see SetRecovery).
 	FailFast bool
+
+	// AttachTimeout caps each Attach call in degraded mode. Zero means
+	// DefaultAttachTimeout.
+	AttachTimeout time.Duration
+
+	// AttachRetryStart and AttachRetryMax bound the pause between two
+	// attempts to attach a source again. The pause starts at the start value
+	// and doubles after each failed attempt up to the maximum. Zero means
+	// DefaultAttachRetryStart and DefaultAttachRetryMax.
+	AttachRetryStart time.Duration
+	AttachRetryMax   time.Duration
 
 	// Clock returns "now". Nil uses time.Now.
 	Clock func() time.Time
@@ -85,8 +99,11 @@ type Snapshot struct {
 
 // Defaults — tuned for the MVP workload.
 const (
-	DefaultHealthInterval = 30 * time.Second
-	DefaultHealthTimeout  = 5 * time.Second
+	DefaultHealthInterval   = 30 * time.Second
+	DefaultHealthTimeout    = 5 * time.Second
+	DefaultAttachTimeout    = 30 * time.Second
+	DefaultAttachRetryStart = 2 * time.Second
+	DefaultAttachRetryMax   = time.Minute
 )
 
 // ErrUnknownCatalog is returned by Lookup when no DataSource with the
@@ -106,6 +123,20 @@ type Registry struct {
 	// the composition root calls SetPool (the executor is built after
 	// the Registry because it needs the AttachHook).
 	pool ConnProvider
+
+	// detached holds the sources whose last attach failed. They are
+	// not in DuckDB, so queries on them are refused and the health
+	// sweep skips them.
+	detached map[string]bool
+	// recovery attaches detached sources again; nil until SetRecovery.
+	recovery *Recovery
+	// mustAttach is set during a rebuild: the sources the old instance
+	// has. AttachHook fails when one of them fails, so the rebuild keeps
+	// the old instance instead of losing a source that works.
+	mustAttach map[string]bool
+	// kick wakes the attach loop when a source becomes detached.
+	kick     chan struct{}
+	attachWG sync.WaitGroup
 
 	// healthTicker can be nil when HealthInterval <= 0.
 	healthTicker *time.Ticker
@@ -133,12 +164,23 @@ func New(ctx context.Context, opts Options) (*Registry, error) {
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
+	if opts.AttachTimeout <= 0 {
+		opts.AttachTimeout = DefaultAttachTimeout
+	}
+	if opts.AttachRetryStart <= 0 {
+		opts.AttachRetryStart = DefaultAttachRetryStart
+	}
+	if opts.AttachRetryMax < opts.AttachRetryStart {
+		opts.AttachRetryMax = max(DefaultAttachRetryMax, opts.AttachRetryStart)
+	}
 
 	r := &Registry{
 		opts:     opts,
 		log:      opts.Logger,
 		sources:  make(map[string]pkgds.DataSource),
 		statuses: make(map[string]*Status),
+		detached: make(map[string]bool),
+		kick:     make(chan struct{}, 1),
 		stop:     make(chan struct{}),
 		stopped:  make(chan struct{}),
 	}
@@ -328,9 +370,11 @@ func (r *Registry) ExternalPaths() []string {
 }
 
 // AttachHook returns a hook suitable for installing on every fresh
-// DuckDB connection. It iterates every catalog and calls Attach; the
-// first failure aborts subsequent attachments — the executor treats any
-// error from AttachHook as a fatal connection error.
+// DuckDB connection. It iterates every catalog and calls Attach. With
+// FailFast the first failure aborts subsequent attachments: the executor
+// treats any error from AttachHook as a fatal connection error. Without
+// it a source that fails is marked detached and unhealthy, and the
+// others are attached.
 func (r *Registry) AttachHook() AttachHook {
 	return func(ctx context.Context, conn *sql.Conn) error {
 		r.mu.RLock()
@@ -339,6 +383,7 @@ func (r *Registry) AttachHook() AttachHook {
 		for k, v := range r.sources {
 			sources[k] = v
 		}
+		mustAttach := r.mustAttach
 		r.mu.RUnlock()
 
 		for _, name := range order {
@@ -346,16 +391,79 @@ func (r *Registry) AttachHook() AttachHook {
 			if ds == nil {
 				continue
 			}
-			opts := pkgds.AttachOptions{
-				CatalogName:    ds.Name(),
-				SecretResolver: r.opts.Secrets,
+			if r.opts.FailFast {
+				if err := r.attach(ctx, conn, ds); err != nil {
+					return fmt.Errorf("datasource %q: attach: %w", name, err)
+				}
+				continue
 			}
-			if err := ds.Attach(ctx, conn, opts); err != nil {
+			attachCtx, cancel := context.WithTimeout(ctx, r.opts.AttachTimeout)
+			err := r.attach(attachCtx, conn, ds)
+			cancel()
+			if err != nil && mustAttach[name] {
 				return fmt.Errorf("datasource %q: attach: %w", name, err)
 			}
+			r.setDetached(ctx, name, err)
 		}
 		return nil
 	}
+}
+
+func (r *Registry) attach(ctx context.Context, conn *sql.Conn, ds pkgds.DataSource) error {
+	return ds.Attach(ctx, conn, pkgds.AttachOptions{
+		CatalogName:    ds.Name(),
+		SecretResolver: r.opts.Secrets,
+	})
+}
+
+// setDetached records the result of an attach of name. An error marks
+// the source detached and unhealthy and wakes the attach loop.
+func (r *Registry) setDetached(ctx context.Context, name string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		delete(r.detached, name)
+		return
+	}
+	r.detached[name] = true
+	if s := r.statuses[name]; s != nil {
+		s.Healthy = false
+		s.LastCheck = r.opts.Clock()
+		s.LastError = "attach: " + err.Error()
+	}
+	r.log.WarnContext(ctx, "datasource: not attached (degraded mode)",
+		slog.String("name", name),
+		slog.String("error", err.Error()),
+	)
+	select {
+	case r.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Detached reports whether the last attach of catalog failed. Catalog
+// names compare without case, like DuckDB does.
+func (r *Registry) Detached(catalog string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for name := range r.detached {
+		if strings.EqualFold(name, catalog) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) detachedNames() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []string
+	for _, name := range r.order {
+		if r.detached[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Close stops the health loop and closes every data source. Safe to call
@@ -374,6 +482,7 @@ func (r *Registry) Close() error {
 	r.sources = nil
 	r.mu.Unlock()
 
+	r.attachWG.Wait()
 	if r.healthTicker != nil {
 		r.healthTicker.Stop()
 		<-r.stopped

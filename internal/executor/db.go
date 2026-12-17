@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	duckdb "github.com/duckdb/duckdb-go/v2"
@@ -57,7 +58,8 @@ const (
 // exposes Execute for the queryservice.
 type Executor struct {
 	cfg Config
-	db  *sql.DB
+	// db is the current DuckDB instance. Rebuild replaces it.
+	db  atomic.Pointer[sql.DB]
 	log *slog.Logger
 
 	// attachMu orders catalog swaps against query starts. ATTACH and
@@ -88,6 +90,25 @@ func New(ctx context.Context, cfg Config) (*Executor, error) {
 		cfg.DefaultStatementTimeout = DefaultDefaultStatementTimeout
 	}
 
+	db, err := openDB(cfg)
+	if err != nil {
+		return nil, err
+	}
+	e := &Executor{cfg: cfg, log: cfg.Logger}
+	e.db.Store(db)
+
+	// Validate the connection immediately so hardening misconfiguration
+	// surfaces during boot rather than at request time.
+	if err := e.Ping(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return e, nil
+}
+
+// openDB opens a DuckDB instance with the pool settings of cfg. Nothing is
+// attached and nothing is hardened yet.
+func openDB(cfg Config) (*sql.DB, error) {
 	// allow_persistent_secrets must be set at open time, not in the
 	// per-connection hardening pass: httpfs initialises the secret
 	// manager the moment a driver binds a remote path during attach, and
@@ -108,31 +129,60 @@ func New(ctx context.Context, cfg Config) (*Executor, error) {
 	db.SetMaxOpenConns(cfg.MaxOpen)
 	db.SetMaxIdleConns(cfg.MaxIdle)
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdle)
-
-	e := &Executor{cfg: cfg, db: db, log: cfg.Logger}
-
-	// Validate the connection immediately so hardening misconfiguration
-	// surfaces during boot rather than at request time.
-	if err := e.Ping(ctx); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return e, nil
+	return db, nil
 }
 
-// DB returns the underlying *sql.DB. Exposed for transports that need a
-// handle (e.g., otelsql tracing wrappers).
-func (e *Executor) DB() *sql.DB { return e.db }
+// DB returns the current *sql.DB. Rebuild replaces it, so callers that
+// keep a handle should use Conn instead.
+func (e *Executor) DB() *sql.DB { return e.db.Load() }
+
+// Conn returns a connection of the current instance. The instance is
+// already hardened and attached, so the caller needs no init.
+func (e *Executor) Conn(ctx context.Context) (*sql.Conn, error) {
+	for {
+		db := e.db.Load()
+		conn, err := db.Conn(ctx)
+		// Rebuild closes the old pool right after the swap. A request that
+		// read the old pointer just before then asks the new one.
+		if err != nil && e.db.Load() != db {
+			continue
+		}
+		return conn, err
+	}
+}
+
+// readConn returns a connection of the current instance with the read
+// side of attachMu held; the caller releases it. The lock is taken after
+// the connection, never while waiting for one: with MaxOpen=1 Exclusive
+// holds the only connection and waits for the write lock.
+func (e *Executor) readConn(ctx context.Context) (*sql.Conn, error) {
+	for {
+		db := e.db.Load()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			if e.db.Load() != db {
+				continue
+			}
+			return nil, err
+		}
+		e.attachMu.RLock()
+		if e.db.Load() == db {
+			return conn, nil
+		}
+		// A Rebuild ran while this waited: conn belongs to the old instance.
+		e.attachMu.RUnlock()
+		_ = conn.Close()
+	}
+}
 
 // Ping acquires a fresh connection, runs init if needed, and executes
 // SELECT 1. Used by the readiness probe and at construction.
 func (e *Executor) Ping(ctx context.Context) error {
-	conn, err := e.db.Conn(ctx)
+	conn, err := e.readConn(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrOpen, err)
 	}
 	defer func() { _ = conn.Close() }()
-	e.attachMu.RLock()
 	defer e.attachMu.RUnlock()
 	if err := e.ensureInit(ctx, conn); err != nil {
 		return err
@@ -150,12 +200,11 @@ func (e *Executor) Ping(ctx context.Context) error {
 // CurrentDatabase returns the name of DuckDB's default database, which
 // holds a table written without a catalog.
 func (e *Executor) CurrentDatabase(ctx context.Context) (string, error) {
-	conn, err := e.db.Conn(ctx)
+	conn, err := e.readConn(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrOpen, err)
 	}
 	defer func() { _ = conn.Close() }()
-	e.attachMu.RLock()
 	defer e.attachMu.RUnlock()
 	if err := e.ensureInit(ctx, conn); err != nil {
 		return "", err
@@ -177,14 +226,43 @@ const exclusivePoll = 10 * time.Millisecond
 // while Exclusive waits. New queries also keep starting while Exclusive
 // waits for running ones, so under steady load it may wait until ctx ends.
 func (e *Executor) Exclusive(ctx context.Context, fn func(ctx context.Context, conn *sql.Conn) error) error {
-	conn, err := e.db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrConnUnavailable, err)
+	for {
+		db := e.db.Load()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			if e.db.Load() != db {
+				continue
+			}
+			return fmt.Errorf("%w: %w", ErrConnUnavailable, err)
+		}
+		if done, err := e.exclusiveOn(ctx, db, conn, fn); done {
+			return err
+		}
 	}
+}
+
+// exclusiveOn runs fn on conn under the write lock. It reports false when
+// a Rebuild replaced db while it waited for the lock.
+func (e *Executor) exclusiveOn(ctx context.Context, db *sql.DB, conn *sql.Conn, fn func(ctx context.Context, conn *sql.Conn) error) (bool, error) {
 	defer func() { _ = conn.Close() }()
-	// A blocked Lock makes every new RLock wait behind it, and QueryContext
-	// holds RLock until a blocking operator (aggregate, sort) is done. So
-	// one long query would stall all query starts. TryLock does not.
+	if err := e.lockExclusive(ctx); err != nil {
+		return true, err
+	}
+	defer e.attachMu.Unlock()
+	if e.db.Load() != db {
+		return false, nil
+	}
+	if err := e.ensureInit(ctx, conn); err != nil {
+		return true, err
+	}
+	return true, fn(ctx, conn)
+}
+
+// lockExclusive takes the write side of attachMu. A blocked Lock makes
+// every new RLock wait behind it, and QueryContext holds RLock until a
+// blocking operator (aggregate, sort) is done. So one long query would
+// stall all query starts. TryLock does not.
+func (e *Executor) lockExclusive(ctx context.Context) error {
 	for !e.attachMu.TryLock() {
 		select {
 		case <-ctx.Done():
@@ -192,20 +270,56 @@ func (e *Executor) Exclusive(ctx context.Context, fn func(ctx context.Context, c
 		case <-time.After(exclusivePoll):
 		}
 	}
-	defer e.attachMu.Unlock()
-	if err := e.ensureInit(ctx, conn); err != nil {
+	return nil
+}
+
+// Rebuild opens a new DuckDB instance, runs the attach hook and the
+// hardening on it, and then serves every new connection from it. A source
+// that could not be attached at start can only be attached this way: the
+// hardened instance refuses an ATTACH of postgres and mysql. Queries do
+// not start while the new instance attaches. Results that are already
+// open keep reading from the old instance. On an error the old instance
+// stays in use.
+func (e *Executor) Rebuild(ctx context.Context) error {
+	db, err := openDB(e.cfg)
+	if err != nil {
 		return err
 	}
-	return fn(ctx, conn)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		_ = db.Close()
+		return fmt.Errorf("%w: %w", ErrOpen, err)
+	}
+	if err := e.lockExclusive(ctx); err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+		return err
+	}
+	defer e.attachMu.Unlock()
+	err = e.ensureInit(ctx, conn)
+	_ = conn.Close()
+	if err != nil {
+		_ = db.Close()
+		return err
+	}
+	old := e.db.Swap(db)
+	// Connections still in use keep the old instance alive until they
+	// close.
+	_ = old.Close()
+	return nil
 }
 
 // Close drains the pool and releases the DuckDB instance. Safe to call
 // multiple times.
 func (e *Executor) Close() error {
-	if e == nil || e.db == nil {
+	if e == nil {
 		return nil
 	}
-	return e.db.Close()
+	db := e.db.Load()
+	if db == nil {
+		return nil
+	}
+	return db.Close()
 }
 
 // ensureInit runs the attach + hardening sequence on conn if the
@@ -234,4 +348,22 @@ func (e *Executor) ensureInit(ctx context.Context, conn *sql.Conn) error {
 		}
 	}
 	return applyHardening(ctx, conn, e.cfg.Harden)
+}
+
+// Scratch runs fn on a connection of a new in-memory DuckDB instance and
+// closes the instance afterwards. The instance is not hardened and holds
+// nothing else, so it only serves to test whether a data source can be
+// attached. No query of a client runs on it.
+func Scratch(ctx context.Context, fn func(ctx context.Context, conn *sql.Conn) error) error {
+	db, err := openDB(Config{MaxOpen: 1, MaxIdle: 1})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrOpen, err)
+	}
+	defer func() { _ = conn.Close() }()
+	return fn(ctx, conn)
 }

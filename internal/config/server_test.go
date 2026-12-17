@@ -142,6 +142,24 @@ func TestLoadServer_EnvOverride(t *testing.T) {
 	}
 }
 
+func TestLoadServer_ReadyDetailsOffByDefaultAndSetByEnv(t *testing.T) {
+	cfg, err := LoadServer("", nil)
+	if err != nil {
+		t.Fatalf("LoadServer: %v", err)
+	}
+	if cfg.REST.ReadyDetails {
+		t.Fatal("rest.readyDetails is on by default")
+	}
+	t.Setenv("SLUICE_REST__READYDETAILS", "true")
+	cfg, err = LoadServer("", nil)
+	if err != nil {
+		t.Fatalf("LoadServer: %v", err)
+	}
+	if !cfg.REST.ReadyDetails {
+		t.Error("SLUICE_REST__READYDETAILS=true did not set rest.readyDetails")
+	}
+}
+
 func TestLoadServer_SampleEnvOverride(t *testing.T) {
 	t.Setenv("SLUICE_SAMPLE__MAXROWS", "500")
 	t.Setenv("SLUICE_SAMPLE__MINGROUPROWS", "0")

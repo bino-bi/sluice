@@ -54,6 +54,7 @@ var meaning = map[string]string{
 	"rest.tls.clientAuth": "Only `require_and_verify`. Needs `clientCA`.",
 	"rest.maxBodyBytes":   "Largest request body.",
 	"rest.requestTimeout": "Time limit of a request.",
+	"rest.readyDetails":   "List unhealthy data sources with their last error in `GET /v1/ready`. Only for a REST port that only trusted callers reach.",
 
 	"mcp.enabled":        "Start MCP in `sluice serve`.",
 	"mcp.transport":      "`stdio` or `streamable_http`.",
@@ -84,7 +85,7 @@ var meaning = map[string]string{
 	"duckdb.maxIdle":            "Maximum idle connections.",
 	"duckdb.connMaxIdle":        "Idle time before a connection closes.",
 
-	"datasources.failFast": "Stop at start when a data source fails.",
+	"datasources.failFast": "Stop at start when a data source fails. With `false` Sluice starts without it.",
 
 	"policies.directory":         "The policy directory.",
 	"policies.reload":            "Reload when a file changes.",
