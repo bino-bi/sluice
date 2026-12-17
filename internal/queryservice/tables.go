@@ -231,7 +231,16 @@ func (s *Service) listVisible(ctx context.Context, user *identity.UserCtx, facts
 		return qualifiedName(candidates[i]) < qualifiedName(candidates[j])
 	})
 
-	out := make([]parser.TableRef, 0, min(limit, len(candidates)))
+	// limit comes from the client. It is clamped above; the explicit
+	// guard keeps the bound visible at the allocation for static analysis.
+	capacity := len(candidates)
+	if limit < capacity {
+		capacity = limit
+	}
+	if capacity > MaxListLimit {
+		capacity = MaxListLimit
+	}
+	out := make([]parser.TableRef, 0, capacity)
 	next := ""
 	for _, ref := range candidates {
 		if page.After != "" && qualifiedName(ref) <= page.After {
