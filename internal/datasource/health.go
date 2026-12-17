@@ -87,6 +87,11 @@ func (r *Registry) Probe(ctx context.Context, catalog string, pool ConnProvider)
 	if err != nil {
 		return err
 	}
+	// A detached source is not in DuckDB. Its status keeps the attach
+	// error; the attach loop tests it.
+	if r.Detached(catalog) {
+		return errDetached
+	}
 	cc, err := pool.Conn(ctx)
 	if err != nil {
 		return err
@@ -109,7 +114,7 @@ func (r *Registry) Probe(ctx context.Context, catalog string, pool ConnProvider)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := r.statuses[catalog]
-	if s == nil {
+	if s == nil || r.detached[catalog] {
 		return nil
 	}
 	s.LastCheck = r.opts.Clock()

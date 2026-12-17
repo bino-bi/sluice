@@ -20,6 +20,7 @@ A key with an empty default is a string. Write a time like its default: `30s`, `
 | `rest.tls.clientAuth` |  | Only `require_and_verify`. Needs `clientCA`. |
 | `rest.maxBodyBytes` | `1048576` | Largest request body. |
 | `rest.requestTimeout` | `30s` | Time limit of a request. |
+| `rest.readyDetails` | `false` | List unhealthy data sources with their last error in `GET /v1/ready`. Only for a REST port that only trusted callers reach. |
 | `mcp.enabled` | `false` | Start MCP in `sluice serve`. |
 | `mcp.transport` | `stdio` | `stdio` or `streamable_http`. |
 | `mcp.listen` |  | Address for `streamable_http`. Required for it. |
@@ -46,7 +47,7 @@ A key with an empty default is a string. Write a time like its default: `30s`, `
 | `duckdb.maxOpen` | `4` | Maximum open connections. |
 | `duckdb.maxIdle` | `2` | Maximum idle connections. |
 | `duckdb.connMaxIdle` | `5m` | Idle time before a connection closes. |
-| `datasources.failFast` | `true` | Stop at start when a data source fails. |
+| `datasources.failFast` | `true` | Stop at start when a data source fails. With `false` Sluice starts without it. |
 | `policies.directory` | `./policies.d` | The policy directory. |
 | `policies.reload` | `true` | Reload when a file changes. |
 | `policies.engine` | `yaml` | `yaml`, `opa` or `composite`. |

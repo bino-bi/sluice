@@ -46,6 +46,10 @@ type Config struct {
 	// Tracing wraps the handler chain in an otel server span. Gated here
 	// so disabled deployments pay no wrapping cost.
 	Tracing bool
+
+	// ReadyDetails adds the name and the last error of each unhealthy
+	// data source to GET /v1/ready.
+	ReadyDetails bool
 }
 
 // TLSConfig holds the cert/key pair for HTTPS. A non-empty ClientCA

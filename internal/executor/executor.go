@@ -126,7 +126,7 @@ func (e *Executor) Execute(ctx context.Context, req Request) (*Response, error) 
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	// cancel runs when the iterator closes, not when this function
 	// returns — otherwise we'd cancel the query mid-stream.
-	conn, err := e.db.Conn(execCtx)
+	conn, err := e.readConn(execCtx)
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -165,10 +165,7 @@ func (e *Executor) Execute(ctx context.Context, req Request) (*Response, error) 
 		}()
 		panic(p)
 	}()
-	// The read lock is taken after the connection, never while waiting
-	// for one: with MaxOpen=1 Exclusive holds the only connection and
-	// waits for the write lock. A held lock would block every Exclusive.
-	e.attachMu.RLock()
+	// readConn took the read lock after the connection.
 	unlock := sync.OnceFunc(e.attachMu.RUnlock)
 	defer unlock()
 	if err := e.ensureInit(execCtx, conn); err != nil {

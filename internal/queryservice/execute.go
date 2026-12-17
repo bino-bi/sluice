@@ -297,6 +297,17 @@ func (s *Service) execute(ctx context.Context, req QueryRequest, resumed bool) (
 		return nil, apiErr
 	}
 
+	// 3a. A data source that is not attached. DuckDB would only say that
+	// the catalog does not exist, so name the source and run nothing.
+	if name := s.detachedCatalog(rec.Catalogs); name != "" {
+		apiErr := pkgerr.New(pkgerr.CodeDataSourceUnavailable).WithQueryID(qid).
+			WithMessage(fmt.Sprintf("data source %q is not attached", name))
+		setErrorCode(rec, apiErr)
+		rec.Decision = audit.DecisionError
+		s.emit(ctx, rec, start)
+		return nil, apiErr
+	}
+
 	// 3b. Approval gate. A decision carrying an approval requirement holds
 	// the query until a human decides. With a grant we proceed and consume
 	// it right before execution; otherwise we park (releasing the admission
@@ -422,8 +433,9 @@ func (s *Service) execute(ctx context.Context, req QueryRequest, resumed bool) (
 			apiErr = pkgerr.Wrap(pkgerr.CodeSyntax, execErr).WithQueryID(qid).
 				WithMessage("DuckDB cannot parse the statement")
 		}
-		if pkgerr.FromError(apiErr).Code == pkgerr.CodeInternal && s.sourceDown(rec.Catalogs) {
-			apiErr = pkgerr.Wrap(pkgerr.CodeDataSourceUnavailable, execErr).WithQueryID(qid)
+		if name := s.sourceDown(rec.Catalogs); name != "" && pkgerr.FromError(apiErr).Code == pkgerr.CodeInternal {
+			apiErr = pkgerr.Wrap(pkgerr.CodeDataSourceUnavailable, execErr).WithQueryID(qid).
+				WithMessage(fmt.Sprintf("data source %q is unavailable", name))
 		}
 		setErrorCode(rec, apiErr)
 		rec.Decision = audit.DecisionError
@@ -694,15 +706,27 @@ func (s *Service) policyErrToAPI(err error, qid string) error {
 	return pkgerr.Wrap(pkgerr.CodePolicyUnavailable, err).WithQueryID(qid)
 }
 
-// sourceDown reports whether a data source of a failed query is known to
-// be down. DuckDB reports a source that went away with an error type that
+// sourceDown returns a data source of a failed query that is known to be
+// down, or "". DuckDB reports a source that went away with an error type that
 // says nothing: a removed SQLite file gives "Invalid Error". So the result
 // of the periodic health test decides whether the failure is an outage.
-func (s *Service) sourceDown(catalogs []string) bool {
-	if s.opts.SourceDown == nil {
-		return false
+func (s *Service) sourceDown(catalogs []string) string {
+	return firstMatch(catalogs, s.opts.SourceDown)
+}
+
+// detachedCatalog returns the first of catalogs that is not attached.
+func (s *Service) detachedCatalog(catalogs []string) string {
+	return firstMatch(catalogs, s.opts.SourceDetached)
+}
+
+func firstMatch(catalogs []string, pred func(string) bool) string {
+	if pred == nil {
+		return ""
 	}
-	return slices.ContainsFunc(catalogs, s.opts.SourceDown)
+	if i := slices.IndexFunc(catalogs, pred); i >= 0 {
+		return catalogs[i]
+	}
+	return ""
 }
 
 func execErrToAPI(err error, qid string) error {

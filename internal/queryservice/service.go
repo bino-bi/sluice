@@ -84,6 +84,11 @@ type Options struct {
 	// failed. The service asks it for the catalogs of a query that failed
 	// in DuckDB without a known cause. Nil skips the check.
 	SourceDown func(catalog string) bool
+
+	// SourceDetached reports whether a data source could not be attached
+	// to DuckDB. A query on such a source is refused before it runs. Nil
+	// skips the check.
+	SourceDetached func(catalog string) bool
 }
 
 // Limits controls request-level bounds the service enforces before it

@@ -18,7 +18,8 @@ type liveResponse struct {
 }
 
 // readyResponse carries counts only. The route needs no login, so names,
-// types and driver errors stay on /admin/datasources.
+// types and driver errors stay on /admin/datasources, unless
+// Config.ReadyDetails adds the unhealthy sources.
 type readyResponse struct {
 	Status      string        `json:"status"`
 	Version     string        `json:"version"`
@@ -26,8 +27,14 @@ type readyResponse struct {
 }
 
 type dsReadyCount struct {
-	Healthy int `json:"healthy"`
-	Total   int `json:"total"`
+	Healthy   int           `json:"healthy"`
+	Total     int           `json:"total"`
+	Unhealthy []dsUnhealthy `json:"unhealthy,omitempty"`
+}
+
+type dsUnhealthy struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
 }
 
 // handleHealth is a liveness probe. Always 200 so long as the process is
@@ -53,6 +60,8 @@ func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
 		for _, st := range statuses {
 			if st.Healthy {
 				count.Healthy++
+			} else if s.cfg.ReadyDetails {
+				count.Unhealthy = append(count.Unhealthy, dsUnhealthy{Name: st.Name, Error: st.LastError})
 			}
 		}
 		resp.DataSources = count

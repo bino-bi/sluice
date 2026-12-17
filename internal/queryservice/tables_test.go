@@ -5,6 +5,7 @@ package queryservice_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/bino-bi/sluice/internal/schema"
 	pkgapi "github.com/bino-bi/sluice/pkg/apitypes"
 	pkgds "github.com/bino-bi/sluice/pkg/datasource"
+	pkgerr "github.com/bino-bi/sluice/pkg/errors"
 )
 
 // fakeSchemaCache serves a fixed entry set; only All is exercised by the
@@ -336,5 +338,69 @@ func TestExplain_TableOnlyIsARead(t *testing.T) {
 	}
 	if got := policy.ActionOf(pol.explained); got != pkgapi.ActionSelect {
 		t.Errorf("action = %q, want SELECT", got)
+	}
+}
+
+// newDownService has shop down with its two tables still in the cache.
+func newDownService(t *testing.T, pol *denyingPolicy) *queryservice.Service {
+	t.Helper()
+	return queryservice.New(queryservice.Options{
+		Parser:   &fakeParser{},
+		Policy:   pol,
+		Rewriter: &fakeRewriter{},
+		Executor: &fakeExecutor{},
+		Audit:    &fakeAudit{},
+		Schema: &fakeSchemaCache{entries: []*schema.Entry{
+			{Key: schema.Key{Catalog: "shop", Schema: "main", Table: "customers"}},
+			{Key: schema.Key{Catalog: "shop", Schema: "main", Table: "orders"}},
+		}},
+		SourceDetached: func(catalog string) bool { return catalog == "shop" },
+		Clock:          func() time.Time { return time.Unix(1713600000, 0) },
+	})
+}
+
+// A caller who may read a table of a source that is down learns that it
+// is down. Its tables are not listed as readable.
+func TestListTables_DownCatalogIsUnavailableForACallerWithAccess(t *testing.T) {
+	svc := newDownService(t, &denyingPolicy{deny: map[string]bool{"customers": true}})
+	_, _, err := svc.ListTables(context.Background(), "shop", "", nil, nil, queryservice.Page{})
+	if pkgerr.FromError(err).Code != pkgerr.CodeDataSourceUnavailable {
+		t.Fatalf("ListTables = %v, want ERR_DATASOURCE_UNAVAILABLE", err)
+	}
+	got, _, err := svc.AccessibleTables(context.Background(), nil, nil, "", queryservice.Page{})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("AccessibleTables = %v, %v, want no table", got, err)
+	}
+}
+
+// A caller who may see no table of the catalog gets the empty list, as for
+// a catalog that is up, so it does not learn that the catalog is down.
+func TestListTables_DownCatalogStaysHiddenWithoutAccess(t *testing.T) {
+	svc := newDownService(t, &denyingPolicy{deny: map[string]bool{"customers": true, "orders": true}})
+	got, next, err := svc.ListTables(context.Background(), "shop", "", nil, nil, queryservice.Page{})
+	if err != nil || len(got) != 0 || next != "" {
+		t.Fatalf("ListTables = %v, %q, %v, want an empty list", got, next, err)
+	}
+}
+
+// The visibility check uses the same case rule as the down check, so a
+// miscased name does not reveal a hidden catalog.
+func TestListTables_MiscasedDownCatalogStaysHidden(t *testing.T) {
+	svc := queryservice.New(queryservice.Options{
+		Parser:   &fakeParser{},
+		Policy:   &denyingPolicy{deny: map[string]bool{"customers": true, "orders": true}},
+		Rewriter: &fakeRewriter{},
+		Executor: &fakeExecutor{},
+		Audit:    &fakeAudit{},
+		Schema: &fakeSchemaCache{entries: []*schema.Entry{
+			{Key: schema.Key{Catalog: "shop", Schema: "main", Table: "customers"}},
+			{Key: schema.Key{Catalog: "shop", Schema: "main", Table: "orders"}},
+		}},
+		SourceDetached: func(catalog string) bool { return strings.EqualFold(catalog, "shop") },
+		Clock:          func() time.Time { return time.Unix(1713600000, 0) },
+	})
+	got, _, err := svc.ListTables(context.Background(), "SHOP", "", nil, nil, queryservice.Page{})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ListTables(SHOP) = %v, %v, want an empty list", got, err)
 	}
 }

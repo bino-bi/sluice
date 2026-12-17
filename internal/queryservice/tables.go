@@ -4,7 +4,9 @@ package queryservice
 
 import (
 	"context"
+	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/bino-bi/sluice/internal/audit"
 	"github.com/bino-bi/sluice/internal/identity"
@@ -187,6 +189,14 @@ func (s *Service) ListTables(ctx context.Context, catalog, schemaName string, us
 		return nil, "", err
 	}
 	defer release()
+	if s.catalogDown(catalog) {
+		// A caller who cannot see the catalog gets the empty list it got
+		// before, so the error does not tell it that the catalog exists.
+		if s.catalogHidden(ctx, user, facts, catalog) {
+			return []parser.TableRef{}, "", nil
+		}
+		return nil, "", sourceUnavailable(catalog)
+	}
 	s.loadCatalogs(ctx, catalog)
 	return s.listVisible(ctx, user, facts, page, func(e *schema.Entry) bool {
 		if e.Key.Catalog != catalog {
@@ -214,8 +224,19 @@ func (s *Service) listVisible(ctx context.Context, user *identity.UserCtx, facts
 	}
 
 	candidates := make([]parser.TableRef, 0, 64)
+	down := map[string]bool{}
 	for _, e := range s.opts.Schema.All() {
 		if e == nil || !match(e) {
+			continue
+		}
+		// The cache may still hold the tables of a source that is down.
+		// They cannot be read, so they are not listed.
+		isDown, ok := down[e.Key.Catalog]
+		if !ok {
+			isDown = s.catalogDown(e.Key.Catalog)
+			down[e.Key.Catalog] = isDown
+		}
+		if isDown {
 			continue
 		}
 		candidates = append(candidates, parser.TableRef{
@@ -310,6 +331,9 @@ func (s *Service) describe(ctx context.Context, ref parser.TableRef, user *ident
 	if !ok {
 		return nil, nil, pkgerr.New(pkgerr.CodeACLDenied).WithMessage("access to table denied")
 	}
+	if s.catalogDown(ref.Catalog) {
+		return nil, nil, sourceUnavailable(ref.Catalog)
+	}
 	key := schema.Key{Catalog: ref.Catalog, Schema: ref.Schema, Table: ref.Table}
 	entry, err := s.opts.Schema.Get(ctx, key)
 	if err != nil {
@@ -349,7 +373,7 @@ func (s *Service) loadCatalogs(ctx context.Context, catalog string) {
 		if catalog != "" && c != catalog {
 			continue
 		}
-		if s.opts.SourceDown != nil && s.opts.SourceDown(c) {
+		if s.catalogDown(c) {
 			continue
 		}
 		want = append(want, c)
@@ -381,4 +405,40 @@ func (s *Service) tableDecision(ctx context.Context, user *identity.UserCtx, fac
 		return nil, false
 	}
 	return dec, dec.Outcome != policy.OutcomeDeny
+}
+
+// catalogHidden applies the rule of ListCatalogs: a catalog is hidden from
+// user when the schema cache knows tables of it and policy denies all of
+// them.
+func (s *Service) catalogHidden(ctx context.Context, user *identity.UserCtx, facts *policy.RequestFacts, catalog string) bool {
+	if s.opts.Schema == nil {
+		return false
+	}
+	known := false
+	for _, e := range s.opts.Schema.All() {
+		// The same case rule as catalogDown, or a miscased name would
+		// skip the policy check and reveal the catalog.
+		if e == nil || !strings.EqualFold(e.Key.Catalog, catalog) {
+			continue
+		}
+		known = true
+		if s.tableVisible(ctx, user, facts, parser.TableRef{Catalog: e.Key.Catalog, Schema: e.Key.Schema, Table: e.Key.Table}) {
+			return false
+		}
+	}
+	return known
+}
+
+// catalogDown reports whether the data source of catalog is not attached
+// or failed its last health test.
+func (s *Service) catalogDown(catalog string) bool {
+	if s.opts.SourceDetached != nil && s.opts.SourceDetached(catalog) {
+		return true
+	}
+	return s.opts.SourceDown != nil && s.opts.SourceDown(catalog)
+}
+
+func sourceUnavailable(catalog string) error {
+	return pkgerr.New(pkgerr.CodeDataSourceUnavailable).
+		WithMessage(fmt.Sprintf("data source %q is unavailable", catalog))
 }

@@ -53,7 +53,7 @@ const parseTreesSQL = "SELECT json_serialize_sql($1::VARCHAR)::VARCHAR, json_ser
 // the whole value.
 func (e *Executor) ParseTrees(ctx context.Context, a, b string) (string, string, error) {
 	a, b = cutAtNUL(a), cutAtNUL(b)
-	conn, err := e.db.Conn(ctx)
+	conn, err := e.Conn(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return "", "", wrapRunErr(err)

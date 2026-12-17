@@ -233,6 +233,8 @@ func (d *runtimeDeps) buildCore(ctx context.Context, serverCfgPath, policyDir st
 
 	// Executor (DuckDB); installs AttachHook, which ATTACHes every
 	// catalog once for the whole instance before the hardening lock.
+	// Without datasources.failFast a source that cannot be attached is
+	// left out and attached later through a rebuild (SetRecovery below).
 	d.exec, err = executor.New(ctx, executor.Config{
 		Path: "",
 		Harden: executor.HardenConfig{
@@ -264,13 +266,18 @@ func (d *runtimeDeps) buildCore(ctx context.Context, serverCfgPath, policyDir st
 	// Health sweep pool: same *sql.DB the schema cache borrows from.
 	// Kicks one immediate sweep so /v1/ready reflects real state shortly
 	// after boot instead of after the first full HealthInterval.
-	d.sourceReg.SetPool(ctx, datasource.NewSQLPool(d.exec.DB()))
+	d.sourceReg.SetPool(ctx, datasource.NewSQLPool(d.exec))
 
 	// Schema cache, wired to the pool via a narrow ConnProvider.
 	schema.RegisterMetrics()
 	d.schemaCache = schema.New(schema.Options{
-		Loader: schema.NewLoader(d.sourceReg, d.exec.DB()),
+		Loader: schema.NewLoader(d.sourceReg, d.exec),
 		Logger: d.log,
+	})
+	d.sourceReg.SetRecovery(datasource.Recovery{
+		Scratch:  d.exec.Scratch,
+		Rebuild:  d.exec.Rebuild,
+		Attached: d.schemaCache.InvalidateCatalog,
 	})
 
 	// Policy engine(s) + snapshot apply. The YAML engine always exists
@@ -441,6 +448,7 @@ func (d *runtimeDeps) buildService(ctx context.Context, mode runMode) error {
 			}
 			return false
 		},
+		SourceDetached: d.sourceReg.Detached,
 		Limits: queryservice.Limits{
 			DefaultMaxRows:         scfg.Limits.MaxRows,
 			MaxRowsCeiling:         scfg.Limits.MaxRowsCeiling,
@@ -615,6 +623,7 @@ func (d *runtimeDeps) buildServeListeners(ctx context.Context) error {
 		MaxBodyBytes:   scfg.REST.MaxBodyBytes,
 		RequestTimeout: scfg.REST.RequestTimeout,
 		Tracing:        scfg.Tracing.Enabled,
+		ReadyDetails:   scfg.REST.ReadyDetails,
 	}
 	// Validate guarantees cert+key are both set when the block exists.
 	if t := scfg.REST.TLS; t != nil {
