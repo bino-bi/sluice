@@ -21,7 +21,7 @@ The first public release. Sluice enforces access policies, row filters, column m
 - Hot reload: fsnotify, SIGHUP and `POST /admin/reload`.
 - Release artifacts: signed multi-arch binaries and Docker images, SBOM, SLSA provenance.
 
-Status: `v0.1.0-rc.3` is out. The final release follows when the candidate shows no blockers.
+Status: `v0.1.0` is out.
 
 ## Next: v0.2.0
 
