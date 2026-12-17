@@ -6,23 +6,22 @@ package sqlitefile
 import (
 	"context"
 	"database/sql"
-	"io"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	_ "github.com/duckdb/duckdb-go/v2"
+	_ "modernc.org/sqlite"
 
 	"github.com/bino-bi/sluice/internal/datasource/drivers/common"
+	"github.com/bino-bi/sluice/internal/datasource/drivers/drivertest"
 	pkgds "github.com/bino-bi/sluice/pkg/datasource"
 )
 
 // TestHealthCheckIgnoresDeadPostgres attaches a SQLite source next to a
 // Postgres catalog, then cuts the Postgres connection. The SQLite health
-// check must still pass. Postgres is reached through a local TCP proxy so
+// check and schema read must still pass. Postgres is reached through a local TCP proxy so
 // the test can take it down without stopping the server.
 func TestHealthCheckIgnoresDeadPostgres(t *testing.T) {
 	dsn := os.Getenv("POSTGRES_DSN")
@@ -33,8 +32,8 @@ func TestHealthCheckIgnoresDeadPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse POSTGRES_DSN: %v", err)
 	}
-	proxy := startProxy(t, u.Host)
-	u.Host = proxy.addr()
+	proxy := drivertest.StartProxy(t, u.Host)
+	u.Host = proxy.Addr()
 
 	ctx := context.Background()
 	db, err := sql.Open("duckdb", "")
@@ -57,7 +56,14 @@ func TestHealthCheckIgnoresDeadPostgres(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "shop.sqlite")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	fx, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.ExecContext(ctx, `CREATE TABLE customers (id INTEGER, email TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.Close(); err != nil {
 		t.Fatal(err)
 	}
 	shop, err := newDriver(ctx, pkgds.Spec{Name: "shop", Type: Type, Raw: map[string]any{"path": path}})
@@ -71,7 +77,7 @@ func TestHealthCheckIgnoresDeadPostgres(t *testing.T) {
 		t.Fatalf("HealthCheck with Postgres up: %v", err)
 	}
 
-	proxy.stop()
+	proxy.Stop()
 	// information_schema scans every catalog, so it now fails. This proves
 	// the setup reproduces a dead Postgres catalog.
 	var one int
@@ -83,53 +89,11 @@ func TestHealthCheckIgnoresDeadPostgres(t *testing.T) {
 	if err := shop.HealthCheck(ctx, conn, pkgds.HealthOptions{}); err != nil {
 		t.Errorf("HealthCheck of shop failed because Postgres is down: %v", err)
 	}
-}
-
-type tcpProxy struct {
-	ln    net.Listener
-	mu    sync.Mutex
-	conns []net.Conn
-}
-
-func startProxy(t *testing.T, upstream string) *tcpProxy {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	sch, err := shop.Schema(ctx, conn)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Schema of shop failed because Postgres is down: %v", err)
 	}
-	p := &tcpProxy{ln: ln}
-	t.Cleanup(p.stop)
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			up, err := net.Dial("tcp", upstream)
-			if err != nil {
-				_ = c.Close()
-				continue
-			}
-			p.mu.Lock()
-			p.conns = append(p.conns, c, up)
-			p.mu.Unlock()
-			go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
-			go func() { _, _ = io.Copy(c, up); _ = c.Close() }()
-		}
-	}()
-	return p
-}
-
-func (p *tcpProxy) addr() string { return p.ln.Addr().String() }
-
-// stop closes the listener and every open connection, so new and
-// existing Postgres connections fail.
-func (p *tcpProxy) stop() {
-	_ = p.ln.Close()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, c := range p.conns {
-		_ = c.Close()
+	if len(sch.Schemas) != 1 || len(sch.Schemas[0].Tables) != 1 || sch.Schemas[0].Tables[0].Name != "customers" {
+		t.Errorf("Schema of shop = %+v; want main.customers", sch)
 	}
-	p.conns = nil
 }

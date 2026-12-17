@@ -118,6 +118,8 @@ A running server tests every source at start and then every 30 seconds. `GET /v1
 - The health test of `postgres` and `mysql` sends `SELECT 1` to the server. A server that goes away is seen by the next health test. Until then, queries on it can fail with `ERR_INTERNAL`.
 - The health test of `s3`, `http` and `motherduck` checks only that the catalog is attached. It sends nothing to the bucket, the URLs or MotherDuck. Such a source stays healthy when the service is down, and queries on it fail.
 - Sluice reads the column list of a source once, at the first query that needs it, and again after a [reload](hot-reload.md). `schema_pulled_at` of `GET /admin/datasources` shows the time of the last read.
+- The column list of a `sqlite`, `postgres` or `mysql` source comes from that source alone. For `duckdb_file`, `synthetic`, `motherduck`, `s3` and `http` sources, DuckDB reads its list of all sources. This read fails while a `postgres` or `mysql` server is down. A healthy source that was read before keeps its last column list. A source read for the first time in that state has no tables until the server is back.
+- Some tables of a `sqlite`, `postgres` or `mysql` source are left out of its column list, with a warning in the log. These are tables that DuckDB cannot read. Examples are a MySQL view whose base table is gone and a table in a Postgres schema created after the source was attached.
 
 ## See also
 

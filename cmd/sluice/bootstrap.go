@@ -271,8 +271,9 @@ func (d *runtimeDeps) buildCore(ctx context.Context, serverCfgPath, policyDir st
 	// Schema cache, wired to the pool via a narrow ConnProvider.
 	schema.RegisterMetrics()
 	d.schemaCache = schema.New(schema.Options{
-		Loader: schema.NewLoader(d.sourceReg, d.exec),
-		Logger: d.log,
+		Loader:  schema.NewLoader(d.sourceReg, d.exec),
+		Logger:  d.log,
+		Healthy: d.sourceReg.Healthy,
 	})
 	d.sourceReg.SetRecovery(datasource.Recovery{
 		Scratch:  d.exec.Scratch,

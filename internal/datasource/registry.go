@@ -462,6 +462,19 @@ func (r *Registry) Detached(catalog string) bool {
 	return false
 }
 
+// Healthy reports whether catalog is attached and passed its last health
+// test. Catalog names compare without case, like DuckDB does.
+func (r *Registry) Healthy(catalog string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for name, s := range r.statuses {
+		if strings.EqualFold(name, catalog) {
+			return s.Healthy && !r.detached[name]
+		}
+	}
+	return false
+}
+
 func (r *Registry) detachedNames() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

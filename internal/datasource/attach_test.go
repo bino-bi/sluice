@@ -112,6 +112,12 @@ func TestAttachHook_DegradedSkipsSourceThatFails(t *testing.T) {
 	if err := r.Probe(context.Background(), "dg-good", fakePool{}); err != nil {
 		t.Fatalf("Probe dg-good: %v", err)
 	}
+	if !r.Healthy("DG-GOOD") {
+		t.Error("Healthy(DG-GOOD) = false after a good probe")
+	}
+	if r.Healthy("dg-bad") || r.Healthy("nope") {
+		t.Error("Healthy is true for a detached or unknown source")
+	}
 }
 
 func TestSetRecovery_RetriesWithGrowingPauseThenAttaches(t *testing.T) {
