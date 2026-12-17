@@ -613,8 +613,14 @@ func (s *state) lookupMaskForColumn(aliases aliasMap, qualifier, column string) 
 // column specificity desc (literal beats wildcard), then policy name asc —
 // matching the engine's mask conflict order.
 func (s *state) maskForResolvedColumn(tableKey, column string) (*policy.CompiledMask, bool) {
+	return MaskForColumn(s.decision.ColumnMasks, tableKey, column)
+}
+
+// MaskForColumn is the mask lookup of the rewriter over masks, for code
+// outside a rewrite that must agree with it.
+func MaskForColumn(masks map[string]*policy.CompiledMask, tableKey, column string) (*policy.CompiledMask, bool) {
 	var best *policy.CompiledMask
-	for _, m := range s.decision.ColumnMasks {
+	for _, m := range masks {
 		if m.TableKey != tableKey || !maskColumnMatches(m.Column, column) {
 			continue
 		}

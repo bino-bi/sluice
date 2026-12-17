@@ -45,6 +45,9 @@ type SampleRequest struct {
 	User       *identity.UserCtx
 	Facts      *policy.RequestFacts
 	Origin     Origin
+	// Metadata is recorded on the audit record as client_meta, as for a
+	// query.
+	Metadata map[string]string
 }
 
 // Sample validates req, builds the inner SELECT and runs it through the
@@ -56,13 +59,14 @@ func (s *Service) Sample(ctx context.Context, req SampleRequest) (*QueryResult, 
 		return nil, err
 	}
 	return s.execute(ctx, QueryRequest{
-		SQL:     sql,
-		MaxRows: maxRows,
-		Format:  req.Format,
-		User:    req.User,
-		Origin:  req.Origin,
-		Facts:   req.Facts,
-		Sample:  spec,
+		SQL:      sql,
+		MaxRows:  maxRows,
+		Format:   req.Format,
+		User:     req.User,
+		Origin:   req.Origin,
+		Facts:    req.Facts,
+		Sample:   spec,
+		Metadata: req.Metadata,
 	}, false)
 }
 

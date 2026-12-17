@@ -1,0 +1,15 @@
+{
+  "query_id": "<query-id>",
+  "columns": ["id", "name", "cents", "price", "listed"],
+  "column_types": ["BIGINT", "VARCHAR", "BIGINT", "DECIMAL(10,2)", "DATE"],
+  "rows": [
+    ["1", "Ceramic Mug", "1299", "12.99", "2026-01-15"],
+    ["2", "A5 Notebook", "799", "7.99", "2026-01-15"]
+  ],
+  "row_count": 2,
+  "truncated": true,
+  "warning": {
+    "code": "ERR_RESULT_TRUNCATED",
+    "message": "result truncated"
+  }
+}

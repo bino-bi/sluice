@@ -51,7 +51,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, execErr)
 		return
 	}
-	s.serveResult(w, r, format, res)
+	s.serveResult(w, r, format, res, req.TypedValues)
 }
 
 // decodeBody decodes the JSON body into v and writes the error response
@@ -75,7 +75,8 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 }
 
 // serveResult streams res in the negotiated format and closes its rows.
-func (s *Server) serveResult(w http.ResponseWriter, r *http.Request, format executor.OutputFormat, res *queryservice.QueryResult) {
+// typed selects the typed JSON answer; CSV ignores it.
+func (s *Server) serveResult(w http.ResponseWriter, r *http.Request, format executor.OutputFormat, res *queryservice.QueryResult, typed bool) {
 	defer func() { _ = res.Rows.Close() }()
 
 	w.Header().Set("X-Query-Id", res.QueryID)
@@ -85,12 +86,12 @@ func (s *Server) serveResult(w http.ResponseWriter, r *http.Request, format exec
 
 	switch format {
 	case executor.FormatJSON:
-		if err := renderJSON(w, res); err != nil {
+		if err := renderJSON(w, res, typed); err != nil {
 			s.lg.WarnContext(r.Context(), "rest: json render failed",
 				"query_id", res.QueryID, "error", err)
 		}
 	case executor.FormatCSV:
-		if err := renderCSV(w, res); err != nil {
+		if err := renderCSV(w, res, typed); err != nil {
 			s.lg.WarnContext(r.Context(), "rest: csv render failed",
 				"query_id", res.QueryID, "error", err)
 			// Status 200 may be out already, and a cut CSV that ends
