@@ -211,6 +211,9 @@ func decimalText(d duckdb.Decimal) string {
 // a TIME WITH TIME ZONE with its offset, and every timestamp as RFC 3339
 // in UTC.
 func timeText(t time.Time, colType string) string {
+	if s, ok := infinityText(t, colType); ok {
+		return s
+	}
 	switch colType {
 	case "DATE":
 		return t.Format(time.DateOnly)
@@ -220,6 +223,30 @@ func timeText(t time.Time, colType string) string {
 		return t.Format("15:04:05.999999999Z07:00")
 	}
 	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// infinityText detects DuckDB's infinite DATE and TIMESTAMP values. The
+// driver scans them to far-off finite times that DuckDB cannot cast back,
+// so they are written as "infinity" and "-infinity", which it can.
+func infinityText(t time.Time, colType string) (string, bool) {
+	var v, limit int64
+	switch colType {
+	case "DATE":
+		v, limit = t.Unix(), math.MaxInt32*86400
+	case "TIMESTAMP", "TIMESTAMP WITH TIME ZONE":
+		v, limit = t.UnixMicro(), math.MaxInt64
+	case "TIMESTAMP_NS":
+		v, limit = t.UnixNano(), math.MaxInt64
+	default:
+		return "", false
+	}
+	switch v {
+	case limit:
+		return "infinity", true
+	case -limit:
+		return "-infinity", true
+	}
+	return "", false
 }
 
 func uuidText(b []byte) string {

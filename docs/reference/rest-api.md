@@ -69,7 +69,7 @@ With `format: csv` the body is CSV:
 --8<-- "examples/rest-api/expected/03-csv.txt"
 ```
 
-A CSV answer always has the header `X-Sluice-Column-Types`. It holds the column types as a JSON array, because a type name can hold a comma. A NULL is an empty field, the same as an empty string.
+With `typed_values`, a CSV answer has the header `X-Sluice-Column-Types`. It holds the column types as a JSON array, because a type name can hold a comma. The values in the CSV body do not change. Without `typed_values` the CSV answer has no such header, because a wide result would make it too large for some proxies. A NULL is an empty field, the same as an empty string.
 
 ## Typed values
 
@@ -92,10 +92,10 @@ A client that loads the answer into a typed table needs the column types and val
 | `FLOAT`, `DOUBLE` | number. `NaN`, `Infinity` and `-Infinity` are strings. |
 | `DECIMAL(p,s)` | string with `s` digits after the point, such as `"12.50"` |
 | `BOOLEAN` | string, `"true"` or `"false"` |
-| `DATE` | string, `YYYY-MM-DD` |
+| `DATE` | string, `YYYY-MM-DD`, or `"infinity"` and `"-infinity"` |
 | `TIME` | string, `hh:mm:ss` with a fraction when it is not zero |
 | `TIME WITH TIME ZONE` | string, `hh:mm:ss+hh:mm`, or `hh:mm:ss` and `Z` for UTC |
-| `TIMESTAMP` and its variants | string, RFC 3339 in UTC, such as `"2024-01-02T03:04:05.5Z"` |
+| `TIMESTAMP` and its variants | string, RFC 3339 in UTC, such as `"2024-01-02T03:04:05.5Z"`. `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` and `TIMESTAMP_NS` give `"infinity"` and `"-infinity"` for the infinite values. DuckDB casts both words back. |
 | `UUID` | string, such as `"fc5136ea-dda9-49b4-beb6-edd0d8c7acb4"` |
 | `BLOB` | string, base64 |
 | `INTERVAL` | string, such as `"1 months 2 days 3500000 microseconds"`. DuckDB casts it back to an `INTERVAL`. |
@@ -161,7 +161,7 @@ The response has the same fields and headers as for `POST /v1/query`.
 | `X-Query-Id` | The request got a query id. |
 | `X-Sluice-Applied-Policies` | A policy applied. Names, separated by commas. |
 | `WWW-Authenticate` | The credential is missing or wrong: 401 `ERR_UNAUTHORIZED`. |
-| `X-Sluice-Column-Types` | CSV only. The column types as a JSON array, sent before the body. |
+| `X-Sluice-Column-Types` | CSV with `typed_values` only. The column types as a JSON array, sent before the body. |
 | `X-Sluice-Row-Count`, `X-Sluice-Truncated` | CSV only. HTTP trailers, sent after the body. |
 | `X-Sluice-Warning` | The same, when the result is truncated. |
 

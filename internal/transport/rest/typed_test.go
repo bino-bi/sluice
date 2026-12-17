@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,9 @@ func TestHandleQuery_WithoutTypedValuesUnchanged(t *testing.T) {
 	if got := w.Body.String(); got != want {
 		t.Fatalf("body:\n got %q\nwant %q", got, want)
 	}
+	if got := headerNames(w.Header()); !reflect.DeepEqual(got, jsonHeaderNames) {
+		t.Fatalf("headers: got %q want %q", got, jsonHeaderNames)
+	}
 
 	w = postJSON(t, newRealServer(t), "/v1/query", map[string]any{"sql": "SELECT 1 AS id, 'hi' AS name"}, "")
 	qid = w.Header().Get("X-Query-Id")
@@ -142,7 +146,7 @@ func TestHandleQuery_WithoutTypedValuesUnchanged(t *testing.T) {
 
 func TestHandleQuery_CSVColumnTypes(t *testing.T) {
 	t.Parallel()
-	w := postJSON(t, newDuckServer(t), "/v1/query", map[string]any{"sql": typedSQL, "format": "csv"}, "")
+	w := postJSON(t, newDuckServer(t), "/v1/query", map[string]any{"sql": typedSQL, "format": "csv", "typed_values": true}, "")
 	var got []string
 	if err := json.Unmarshal([]byte(w.Header().Get("X-Sluice-Column-Types")), &got); err != nil {
 		t.Fatalf("X-Sluice-Column-Types %q: %v", w.Header().Get("X-Sluice-Column-Types"), err)
@@ -154,6 +158,65 @@ func TestHandleQuery_CSVColumnTypes(t *testing.T) {
 	want := "d,dt,ts,big,s,b\n12.5,2024-01-02T00:00:00Z,2024-01-02T03:04:05.123456Z,9007199254740993,x,true\n,,,,,\n"
 	if w.Body.String() != want {
 		t.Fatalf("body:\n got %q\nwant %q", w.Body.String(), want)
+	}
+}
+
+// The headers of an answer without typed_values, as before the field
+// existed. CSV adds its trailers.
+var (
+	jsonHeaderNames = []string{"Content-Type", "X-Query-Id", "X-Request-Id"}
+	csvHeaderNames  = []string{"Content-Type", "Trailer", "X-Query-Id", "X-Request-Id", "X-Sluice-Row-Count", "X-Sluice-Truncated"}
+)
+
+func headerNames(h http.Header) []string {
+	names := make([]string, 0, len(h))
+	for k := range h {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Without typed_values the CSV answer has the headers and body it had
+// before the field existed.
+func TestHandleQuery_CSVWithoutTypedValuesUnchanged(t *testing.T) {
+	t.Parallel()
+	w := postJSON(t, newDuckServer(t), "/v1/query", map[string]any{"sql": typedSQL, "format": "csv"}, "")
+	if got := headerNames(w.Header()); !reflect.DeepEqual(got, csvHeaderNames) {
+		t.Fatalf("headers: got %q want %q", got, csvHeaderNames)
+	}
+	want := "d,dt,ts,big,s,b\n12.5,2024-01-02T00:00:00Z,2024-01-02T03:04:05.123456Z,9007199254740993,x,true\n,,,,,\n"
+	if w.Body.String() != want {
+		t.Fatalf("body:\n got %q\nwant %q", w.Body.String(), want)
+	}
+}
+
+// Infinite dates and timestamps come out as the words DuckDB casts back.
+func TestHandleQuery_TypedValuesInfinity(t *testing.T) {
+	t.Parallel()
+	sql := `SELECT DATE 'infinity' AS d1, DATE '-infinity' AS d2,
+		TIMESTAMP 'infinity' AS t1, TIMESTAMP '-infinity' AS t2,
+		TIMESTAMPTZ 'infinity' AS z1, TIMESTAMPTZ '-infinity' AS z2,
+		'infinity'::TIMESTAMP_NS AS n1, '-infinity'::TIMESTAMP_NS AS n2`
+	w := postJSON(t, newDuckServer(t), "/v1/query", map[string]any{"sql": sql, "typed_values": true}, "")
+	var body struct {
+		ColumnTypes []string   `json:"column_types"`
+		Rows        [][]string `json:"rows"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := []string{"infinity", "-infinity", "infinity", "-infinity", "infinity", "-infinity", "infinity", "-infinity"}
+	if len(body.Rows) != 1 || !reflect.DeepEqual(body.Rows[0], want) {
+		t.Fatalf("rows: got %q want %q (types %q)", body.Rows, want, body.ColumnTypes)
+	}
+
+	// DuckDB casts each word back to the same value.
+	back := postJSON(t, newDuckServer(t), "/v1/query", map[string]any{
+		"sql": `SELECT 'infinity'::DATE = DATE 'infinity', '-infinity'::TIMESTAMPTZ = TIMESTAMPTZ '-infinity'`,
+	}, "")
+	if !strings.Contains(back.Body.String(), `"rows":[[true,true]]`) {
+		t.Fatalf("cast back: %s", back.Body.String())
 	}
 }
 

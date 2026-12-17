@@ -91,7 +91,7 @@ func (s *Server) serveResult(w http.ResponseWriter, r *http.Request, format exec
 				"query_id", res.QueryID, "error", err)
 		}
 	case executor.FormatCSV:
-		if err := renderCSV(w, res); err != nil {
+		if err := renderCSV(w, res, typed); err != nil {
 			s.lg.WarnContext(r.Context(), "rest: csv render failed",
 				"query_id", res.QueryID, "error", err)
 			// Status 200 may be out already, and a cut CSV that ends
