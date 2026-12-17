@@ -93,6 +93,12 @@ type Options struct {
 
 	// Clock returns "now". Nil uses time.Now.
 	Clock func() time.Time
+
+	// Healthy reports whether a catalog is attached and healthy. When
+	// set, a failed load of a healthy catalog keeps the schema of its last
+	// good load, so its tables stay listed while another catalog breaks
+	// the read. Nil turns this off.
+	Healthy func(catalog string) bool
 }
 
 // Defaults — tuned for the MVP workload.
@@ -118,6 +124,7 @@ type lruCache struct {
 	catalogLocks map[string]*sync.Mutex // per-catalog load dedup
 	loads        map[string]uint64      // completed loads per catalog
 	failed       map[string]time.Time   // last failed Load per catalog
+	lastGood     map[string][]*Entry    // entries of the last good load per catalog
 	gen          uint64                 // counts InvalidateCatalog and InvalidateAll
 
 	metrics *metrics
@@ -151,6 +158,7 @@ func New(opts Options) Cache {
 		catalogLocks: make(map[string]*sync.Mutex),
 		loads:        make(map[string]uint64),
 		failed:       make(map[string]time.Time),
+		lastGood:     make(map[string][]*Entry),
 		metrics:      globalMetrics,
 	}
 }
@@ -211,11 +219,13 @@ func (c *lruCache) InvalidateCatalog(catalog string) {
 	c.mu.Lock()
 	delete(c.catalogSet, catalog)
 	delete(c.failed, catalog)
+	delete(c.lastGood, catalog)
 	c.gen++
 	c.mu.Unlock()
 }
 
-// InvalidateAll clears the cache and the known-catalog set.
+// InvalidateAll clears the cache and the known-catalog set. It keeps the
+// last good schemas: a policy reload does not change them.
 func (c *lruCache) InvalidateAll() {
 	c.entries.Purge()
 	c.mu.Lock()
@@ -316,6 +326,9 @@ func (c *lruCache) reloadCatalogLocked(ctx context.Context, catalog string) erro
 	}
 	if err != nil {
 		c.markCatalogStale(catalog)
+		if !errors.Is(err, ErrUnknownCatalog) && c.restoreLastGood(ctx, catalog, gen, err) {
+			return nil
+		}
 		return fmt.Errorf("%w: %w", ErrLoadFailed, err)
 	}
 	if sch.Catalog == "" {
@@ -350,16 +363,64 @@ func (c *lruCache) reloadCatalogLocked(ctx context.Context, catalog string) erro
 		}
 	}
 
+	good := make([]*Entry, 0, len(loaded))
+	for k := range loaded {
+		if e, ok := c.entries.Peek(k); ok {
+			good = append(good, e)
+		}
+	}
+
 	c.mu.Lock()
 	// An invalidation during the load may have removed a part of what
 	// was added. Then the catalog does not count as read.
 	if c.gen == gen {
 		c.catalogSet[catalog] = struct{}{}
 		delete(c.failed, catalog)
+		c.lastGood[catalog] = good
 	}
 	c.loads[catalog]++
 	c.mu.Unlock()
 	return nil
+}
+
+// restoreLastGood puts back the entries of the last good load of catalog,
+// marked stale, after the load failed with loadErr. It does so only for a
+// healthy catalog: an unhealthy or detached one fails closed. The load
+// counts as failed, so Load tries again after LoadRetry. It reports
+// whether it restored anything.
+func (c *lruCache) restoreLastGood(ctx context.Context, catalog string, gen uint64, loadErr error) bool {
+	if c.opts.Healthy == nil || !c.opts.Healthy(catalog) {
+		return false
+	}
+	c.mu.Lock()
+	good := c.lastGood[catalog]
+	if c.gen != gen {
+		good = nil
+	}
+	c.mu.Unlock()
+	if len(good) == 0 {
+		return false
+	}
+	for _, e := range good {
+		if c.entries.Contains(e.Key) {
+			continue
+		}
+		stale := *e
+		stale.Stale = true
+		c.entries.Add(stale.Key, &stale)
+		c.metrics.stale(catalog)
+	}
+	c.mu.Lock()
+	if c.gen == gen {
+		c.failed[catalog] = c.opts.Clock()
+	}
+	c.loads[catalog]++
+	c.mu.Unlock()
+	c.opts.Logger.WarnContext(ctx, "schema: load failed, kept the last good schema",
+		slog.String("catalog", catalog),
+		slog.String("error", loadErr.Error()),
+	)
+	return true
 }
 
 // lockForCatalog returns (creating if missing) the mutex guarding

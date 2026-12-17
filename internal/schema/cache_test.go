@@ -617,3 +617,86 @@ func TestCacheLoad_ConcurrentCallersReadOnce(t *testing.T) {
 		t.Errorf("loads = %d, want 1", got)
 	}
 }
+
+// A policy reload empties the cache. When the next load of a healthy
+// catalog fails, its last good schema stays, marked stale, and the load
+// is tried again after LoadRetry.
+func TestCacheKeepsLastGoodSchemaOfHealthyCatalog(t *testing.T) {
+	loader := newFakeLoader()
+	loader.set("shop", sampleSchema("shop"))
+	now := time.Now()
+	c := schema.New(schema.Options{
+		Loader:  loader,
+		Clock:   func() time.Time { return now },
+		Healthy: func(string) bool { return true },
+	})
+	ctx := context.Background()
+	c.Load(ctx, []string{"shop"})
+
+	c.InvalidateAll()
+	loader.primeErr("shop", errors.New("IO Error: another catalog is down"))
+	c.Load(ctx, []string{"shop"})
+	if got := len(c.All()); got != 2 {
+		t.Fatalf("entries after a failed load = %d, want 2", got)
+	}
+	e, err := c.Get(ctx, schema.Key{Catalog: "shop", Schema: "public", Table: "orders"})
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !e.Stale || len(e.Columns) != 2 {
+		t.Errorf("entry = %+v, want the stale last good one", e)
+	}
+	if got := loader.callCount("shop"); got != 2 {
+		t.Fatalf("loads = %d, want 2: the hit needs no load", got)
+	}
+
+	now = now.Add(schema.LoadRetry)
+	c.Load(ctx, []string{"shop"})
+	if got := loader.callCount("shop"); got != 3 {
+		t.Fatalf("loads = %d, want 3 after the retry time", got)
+	}
+	e, err = c.Get(ctx, schema.Key{Catalog: "shop", Schema: "public", Table: "orders"})
+	if err != nil || e.Stale {
+		t.Errorf("after a good load: entry %+v, err %v; want fresh", e, err)
+	}
+}
+
+// An unhealthy catalog fails closed: no last good schema.
+func TestCacheDropsLastGoodSchemaOfUnhealthyCatalog(t *testing.T) {
+	loader := newFakeLoader()
+	loader.set("pg", sampleSchema("pg"))
+	c := schema.New(schema.Options{
+		Loader:  loader,
+		Healthy: func(string) bool { return false },
+	})
+	ctx := context.Background()
+	c.Load(ctx, []string{"pg"})
+	c.InvalidateAll()
+	loader.primeErr("pg", errors.New("IO Error: connection refused"))
+	_, err := c.Get(ctx, schema.Key{Catalog: "pg", Schema: "public", Table: "orders"})
+	if !errors.Is(err, schema.ErrLoadFailed) {
+		t.Fatalf("Get = %v, want ErrLoadFailed", err)
+	}
+	if got := len(c.All()); got != 0 {
+		t.Errorf("entries = %d, want 0", got)
+	}
+}
+
+// InvalidateCatalog means the catalog changed, so its last good schema
+// no longer holds.
+func TestCacheInvalidateCatalogForgetsLastGoodSchema(t *testing.T) {
+	loader := newFakeLoader()
+	loader.set("shop", sampleSchema("shop"))
+	c := schema.New(schema.Options{
+		Loader:  loader,
+		Healthy: func(string) bool { return true },
+	})
+	ctx := context.Background()
+	c.Load(ctx, []string{"shop"})
+	c.InvalidateCatalog("shop")
+	loader.primeErr("shop", errors.New("IO Error"))
+	c.Load(ctx, []string{"shop"})
+	if got := len(c.All()); got != 0 {
+		t.Errorf("entries = %d, want 0", got)
+	}
+}

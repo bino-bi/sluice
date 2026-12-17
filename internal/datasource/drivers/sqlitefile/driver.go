@@ -110,56 +110,16 @@ func (d *driver) Attach(ctx context.Context, conn *sql.Conn, opts pkgds.AttachOp
 	return nil
 }
 
-// Schema returns the information_schema view of the attached catalog.
-// DuckDB exposes columns for every attached catalog through
-// information_schema.columns, filtered by table_catalog.
+// Schema lists the tables of the file through sqlite_query and reads
+// their columns with pragma_table_info. information_schema would read
+// every attached catalog, so a dead remote catalog would fail it.
+// sqlite_master views are left out, as information_schema leaves them out.
 func (d *driver) Schema(ctx context.Context, conn *sql.Conn) (pkgds.Schema, error) {
-	const q = `
-SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position
-FROM information_schema.columns
-WHERE table_catalog = ?
-ORDER BY table_schema, table_name, ordinal_position
-`
-	rows, err := conn.QueryContext(ctx, q, d.name)
+	list := fmt.Sprintf(`SELECT 'main', name FROM sqlite_query('%s', 'SELECT name FROM sqlite_master WHERE type = ''table''')`,
+		common.EscapeSQLString(d.name))
+	sch, err := common.IntrospectTables(ctx, conn, d.name, list)
 	if err != nil {
 		return pkgds.Schema{}, fmt.Errorf("sqlite: introspect: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	sch := pkgds.Schema{Catalog: d.name}
-	byNamespace := map[string]*pkgds.SchemaNS{}
-	byTable := map[string]*pkgds.Table{}
-
-	for rows.Next() {
-		var (
-			nsName, tblName, colName, dataType, isNullable string
-			ordinal                                        int32
-		)
-		if err := rows.Scan(&nsName, &tblName, &colName, &dataType, &isNullable, &ordinal); err != nil {
-			return pkgds.Schema{}, fmt.Errorf("sqlite: scan: %w", err)
-		}
-		ns := byNamespace[nsName]
-		if ns == nil {
-			sch.Schemas = append(sch.Schemas, pkgds.SchemaNS{Name: nsName})
-			ns = &sch.Schemas[len(sch.Schemas)-1]
-			byNamespace[nsName] = ns
-		}
-		tblKey := nsName + "." + tblName
-		tbl := byTable[tblKey]
-		if tbl == nil {
-			ns.Tables = append(ns.Tables, pkgds.Table{Name: tblName})
-			tbl = &ns.Tables[len(ns.Tables)-1]
-			byTable[tblKey] = tbl
-		}
-		tbl.Columns = append(tbl.Columns, pkgds.Column{
-			Name:     colName,
-			SQLType:  dataType,
-			Nullable: strings.EqualFold(isNullable, "YES"),
-			Position: ordinal,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return pkgds.Schema{}, fmt.Errorf("sqlite: rows: %w", err)
 	}
 	return sch, nil
 }

@@ -190,53 +190,21 @@ func (d *driver) resolvePassword(ctx context.Context, opts pkgds.AttachOptions) 
 	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
-// Schema introspects information_schema.columns for the attached catalog.
+// mysqlTables lists what DuckDB's mysql catalog shows: the tables and
+// views of every database except the system ones.
+const mysqlTables = `SELECT table_schema, table_name FROM information_schema.tables
+WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')`
+
+// Schema lists the tables through mysql_query and reads their columns
+// with pragma_table_info, so the types are DuckDB's. DuckDB's
+// information_schema would read every attached catalog, so another dead
+// catalog would fail it.
 func (d *driver) Schema(ctx context.Context, conn *sql.Conn) (pkgds.Schema, error) {
-	const q = `
-SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position
-FROM information_schema.columns
-WHERE table_catalog = ?
-ORDER BY table_schema, table_name, ordinal_position
-`
-	rows, err := conn.QueryContext(ctx, q, d.name)
+	list := fmt.Sprintf(`SELECT * FROM mysql_query('%s', '%s')`,
+		common.EscapeSQLString(d.name), common.EscapeSQLString(mysqlTables))
+	sch, err := common.IntrospectTables(ctx, conn, d.name, list)
 	if err != nil {
 		return pkgds.Schema{}, fmt.Errorf("mysql: introspect: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	sch := pkgds.Schema{Catalog: d.name}
-	byNS := map[string]*pkgds.SchemaNS{}
-	byTable := map[string]*pkgds.Table{}
-	for rows.Next() {
-		var (
-			nsName, tblName, colName, dataType, isNullable string
-			ordinal                                        int32
-		)
-		if err := rows.Scan(&nsName, &tblName, &colName, &dataType, &isNullable, &ordinal); err != nil {
-			return pkgds.Schema{}, fmt.Errorf("mysql: scan: %w", err)
-		}
-		ns := byNS[nsName]
-		if ns == nil {
-			sch.Schemas = append(sch.Schemas, pkgds.SchemaNS{Name: nsName})
-			ns = &sch.Schemas[len(sch.Schemas)-1]
-			byNS[nsName] = ns
-		}
-		key := nsName + "." + tblName
-		tbl := byTable[key]
-		if tbl == nil {
-			ns.Tables = append(ns.Tables, pkgds.Table{Name: tblName})
-			tbl = &ns.Tables[len(ns.Tables)-1]
-			byTable[key] = tbl
-		}
-		tbl.Columns = append(tbl.Columns, pkgds.Column{
-			Name:     colName,
-			SQLType:  dataType,
-			Nullable: strings.EqualFold(isNullable, "YES"),
-			Position: ordinal,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return pkgds.Schema{}, fmt.Errorf("mysql: rows: %w", err)
 	}
 	return sch, nil
 }

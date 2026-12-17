@@ -36,6 +36,11 @@ func EscapeSQLString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
+// QuoteIdent renders s as a double-quoted DuckDB identifier.
+func QuoteIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 // IsAlreadyAttached reports whether err is DuckDB's "already attached"
 // or "already exists" error — which is benign when a reload re-issues
 // ATTACH for the same catalog.

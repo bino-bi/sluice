@@ -191,55 +191,27 @@ func (d *driver) resolvePassword(ctx context.Context, opts pkgds.AttachOptions) 
 	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
-// Schema introspects information_schema.columns for the attached
-// catalog. Filtered to the configured schemas when the spec sets
-// Filters.Schemas.
+// pgTables lists what DuckDB's postgres catalog shows: tables, views,
+// materialized views, foreign and partitioned tables outside the system
+// schemas. A relation without columns is left out, as information_schema
+// leaves it out.
+const pgTables = `SELECT n.nspname::text, c.relname::text
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'v', 'm', 'f', 'p')
+  AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
+  AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+              WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)`
+
+// Schema lists the relations through postgres_query and reads their
+// columns with pragma_table_info, so the types are DuckDB's. Reading
+// information_schema would read every attached catalog, so another dead
+// catalog would fail it.
 func (d *driver) Schema(ctx context.Context, conn *sql.Conn) (pkgds.Schema, error) {
-	const q = `
-SELECT table_schema, table_name, column_name, data_type, is_nullable, ordinal_position
-FROM information_schema.columns
-WHERE table_catalog = ?
-ORDER BY table_schema, table_name, ordinal_position
-`
-	rows, err := conn.QueryContext(ctx, q, d.name)
+	list := fmt.Sprintf(`SELECT * FROM postgres_query('%s', '%s')`,
+		common.EscapeSQLString(d.name), common.EscapeSQLString(pgTables))
+	sch, err := common.IntrospectTables(ctx, conn, d.name, list)
 	if err != nil {
 		return pkgds.Schema{}, fmt.Errorf("postgres: introspect: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	sch := pkgds.Schema{Catalog: d.name}
-	byNS := map[string]*pkgds.SchemaNS{}
-	byTable := map[string]*pkgds.Table{}
-	for rows.Next() {
-		var (
-			nsName, tblName, colName, dataType, isNullable string
-			ordinal                                        int32
-		)
-		if err := rows.Scan(&nsName, &tblName, &colName, &dataType, &isNullable, &ordinal); err != nil {
-			return pkgds.Schema{}, fmt.Errorf("postgres: scan: %w", err)
-		}
-		ns := byNS[nsName]
-		if ns == nil {
-			sch.Schemas = append(sch.Schemas, pkgds.SchemaNS{Name: nsName})
-			ns = &sch.Schemas[len(sch.Schemas)-1]
-			byNS[nsName] = ns
-		}
-		key := nsName + "." + tblName
-		tbl := byTable[key]
-		if tbl == nil {
-			ns.Tables = append(ns.Tables, pkgds.Table{Name: tblName})
-			tbl = &ns.Tables[len(ns.Tables)-1]
-			byTable[key] = tbl
-		}
-		tbl.Columns = append(tbl.Columns, pkgds.Column{
-			Name:     colName,
-			SQLType:  dataType,
-			Nullable: strings.EqualFold(isNullable, "YES"),
-			Position: ordinal,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return pkgds.Schema{}, fmt.Errorf("postgres: rows: %w", err)
 	}
 	return sch, nil
 }

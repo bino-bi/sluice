@@ -8,9 +8,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	_ "github.com/duckdb/duckdb-go/v2"
+	_ "modernc.org/sqlite"
+
+	"github.com/bino-bi/sluice/internal/datasource/drivers/common"
 
 	pkgds "github.com/bino-bi/sluice/pkg/datasource"
 )
@@ -180,5 +184,72 @@ func TestHealthCheckPerCatalog(t *testing.T) {
 	}
 	if err := sources["shop"].HealthCheck(ctx, conn, pkgds.HealthOptions{}); err != nil {
 		t.Errorf("HealthCheck shop failed because of another catalog: %v", err)
+	}
+}
+
+// TestSchemaMatchesInformationSchema compares Schema with what DuckDB's
+// information_schema reports for the same file, the query Schema used
+// before it stopped reading other catalogs.
+func TestSchemaMatchesInformationSchema(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	full := filepath.Join(dir, "full.sqlite")
+	fx, err := sql.Open("sqlite", full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, amount NUMERIC(10,2), note TEXT NOT NULL, at TIMESTAMP, f REAL, b BLOB, x)`,
+		`CREATE TABLE "My Table" (id INT, "Odd.Col" TEXT, "it's" INT)`,
+		`CREATE TABLE "a.b" (x INT)`,
+		`CREATE TABLE "Quote""d" (x INT)`,
+		`CREATE TABLE wr (k TEXT PRIMARY KEY, v INT) WITHOUT ROWID`,
+		`CREATE VIEW v_orders AS SELECT id, amount FROM orders`,
+		`CREATE INDEX ix ON orders (note)`,
+		`INSERT INTO orders (amount, note) VALUES (1.5, 'n')`,
+		`ANALYZE`,
+	} {
+		if _, err := fx.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := fx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty.sqlite")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	for name, path := range map[string]string{"shop": full, "nothing": empty} {
+		ds, err := newDriver(ctx, pkgds.Spec{Name: name, Type: Type, Raw: map[string]any{"path": path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ds.Attach(ctx, conn, pkgds.AttachOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		want, err := common.IntrospectCatalog(ctx, conn, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ds.Schema(ctx, conn)
+		if err != nil {
+			t.Fatalf("Schema %s: %v", name, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("Schema %s:\n got  %+v\n want %+v", name, got, want)
+		}
 	}
 }
