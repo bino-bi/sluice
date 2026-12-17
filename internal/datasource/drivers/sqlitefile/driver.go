@@ -168,8 +168,7 @@ ORDER BY table_schema, table_name, ordinal_position
 // driver-specific query path lets admins confirm the catalog is still
 // alive without knowing DuckDB internals.
 func (d *driver) HealthCheck(ctx context.Context, conn *sql.Conn, opts pkgds.HealthOptions) error {
-	// The query below reads DuckDB's own catalog and passes without the
-	// file. DuckDB opens the file again for each statement on it.
+	// DuckDB opens the file again for each statement on it.
 	// The error does not name the path: GET /admin/datasources shows it.
 	if _, err := os.Stat(d.path); err != nil {
 		d.mu.Lock()
@@ -179,13 +178,11 @@ func (d *driver) HealthCheck(ctx context.Context, conn *sql.Conn, opts pkgds.Hea
 	}
 	q := opts.Query
 	if q == "" {
-		// Same probe every other driver uses: one row from DuckDB's
-		// catalog metadata iff the catalog is attached. The previous
-		// default (<name>.sqlite_master) was never exercised before the
-		// health sweep landed and fails under DuckDB, which exposes it
-		// only as <name>.main.sqlite_master — and an empty database
-		// would yield zero rows anyway.
-		q = fmt.Sprintf(`SELECT 1 FROM information_schema.schemata WHERE catalog_name = '%s' LIMIT 1`,
+		// sqlite_query opens this catalog's file and reads sqlite_master,
+		// so a file that is not a database fails. count(*) yields one row
+		// for an empty database too. information_schema would scan every
+		// attached catalog, remote ones included.
+		q = fmt.Sprintf(`SELECT count(*)::INTEGER FROM sqlite_query('%s', 'SELECT 1 FROM sqlite_master')`,
 			common.EscapeSQLString(d.name))
 	}
 	row := conn.QueryRowContext(ctx, q)
